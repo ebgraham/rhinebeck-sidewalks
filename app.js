@@ -134,7 +134,7 @@
 
   // Bump this (and the ?v= on the script tags in index.html) on every
   // app.js change so browsers fetch the new file instead of a cached one.
-  var APP_VERSION = 105;
+  var APP_VERSION = 112;
   var versionEl = document.getElementById("appVersion");
   if (versionEl) versionEl.textContent = "v" + APP_VERSION;
 
@@ -241,6 +241,31 @@
     var flagLayerSpec = { id: "priority-flags", type: "symbol", source: "priority-flags", layout: { visibility: "none", "icon-image": "priority-flag", "icon-size": 1.0, "icon-anchor": "bottom-left", "icon-allow-overlap": true, "icon-ignore-placement": true } };
     map.addLayer(flagLayerSpec);
     if (!map.getLayer("priority-flags")) map.addLayer(flagLayerSpec);
+    // Curb ramps: a dark gray triangle at each ramp point (one per
+    // corner lot at a street intersection, plus mid-block ramps). The
+    // triangle is centered exactly on the ramp point, so it sits on the
+    // corner instead of floating next to it like the old 3 m gray boxes.
+    // Dark gray + white border is outside the condition palette so it
+    // never reads as an assessed sidewalk. It shrinks as you zoom out
+    // (icon-size interpolates with zoom) and is about half the size of
+    // the old 6 px blue dot at street zoom. Toggled from Settings →
+    // Sidewalks (checkbox, default off). No click handler: taps fall
+    // through to the parcel underneath.
+    // Canvas-drawn like the priority flag (no asset file); pixel ratio
+    // 2 keeps it crisp on retina screens.
+    var triCanvas = document.createElement("canvas");
+    triCanvas.width = 48; triCanvas.height = 48;
+    var tctx = triCanvas.getContext("2d");
+    tctx.lineJoin = "round";
+    tctx.beginPath();
+    tctx.moveTo(24, 5); tctx.lineTo(43, 43); tctx.lineTo(5, 43); tctx.closePath();
+    tctx.strokeStyle = "#fff"; tctx.lineWidth = 8; tctx.stroke();
+    tctx.fillStyle = "#374151"; tctx.fill();
+    map.addImage("curb-ramp-triangle", { width: 48, height: 48, data: tctx.getImageData(0, 0, 48, 48).data }, { pixelRatio: 2 });
+    map.addSource("curb-ramps", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    var curbLayerSpec = { id: "curb-ramps-triangle", type: "symbol", source: "curb-ramps", layout: { "icon-image": "curb-ramp-triangle", "icon-size": ["interpolate", ["linear"], ["zoom"], 12, 0.16, 15, 0.32, 18, 0.96], "icon-anchor": "center", "icon-allow-overlap": true, "icon-ignore-placement": true } };
+    map.addLayer(curbLayerSpec);
+    if (!map.getLayer("curb-ramps-triangle")) map.addLayer(curbLayerSpec);
     map.on("mouseenter", "segments-hit", function () { map.getCanvas().style.cursor = "pointer"; });
     map.on("mouseleave", "segments-hit", function () { map.getCanvas().style.cursor = ""; });
     map.on("mouseenter", "parcels-fill", function () { map.getCanvas().style.cursor = "pointer"; });
@@ -587,6 +612,7 @@
 
   var parcels = []; // GeoJSON features
   var segments = []; // GeoJSON features: one per (parcel, street)
+  var curbRamps = []; // GeoJSON features: Point at each ramp point (centroid of the stored box)
   var segmentsByParcel = {}; // parcelgrid -> [segment features]
   var segmentById = {}; // segment id -> feature
   var segAssessments = {}; // segment id -> {condition, surface, issues, priority_fix, notes, assessed_at, source}
@@ -600,6 +626,7 @@
   var swShowAssessed = true;
   var swShowUnassessed = false;
   var swPriorityFlags = true;
+  var swCurbRamps = false;
   var showParcels = true;
   var pShowAssessed = true;
   var pShowUnassessed = true;
@@ -817,6 +844,13 @@
     if (map.getLayer("priority-flags")) {
       map.setLayoutProperty("priority-flags", "visibility", (showSidewalks && swPriorityFlags) ? "visible" : "none");
     }
+    // Curb ramp triangles: toggled from Settings → Sidewalks.
+    if (map.getSource("curb-ramps")) {
+      map.getSource("curb-ramps").setData({ type: "FeatureCollection", features: curbRamps });
+    }
+    if (map.getLayer("curb-ramps-triangle")) {
+      map.setLayoutProperty("curb-ramps-triangle", "visibility", swCurbRamps ? "visible" : "none");
+    }
     renderStats();
   }
 
@@ -947,7 +981,7 @@
       '<span class="checkBox"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 8.5l3.2 3.2L13 5" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>' +
       'Priority Fix</button>' +
       "</div>" +
-      '<label for="notesInput">Notes</label>' +
+      '<label for="notesInput">Notes (required when Priority Fix is checked)</label>' +
       '<textarea id="notesInput" placeholder="sidewalk notes ..."></textarea>' +
       '<button class="btn danger-outline clearFlowBtn" id="clearBtnFlow" type="button">Clear Assessment</button>' +
       '<div class="formActions">' +
@@ -956,6 +990,7 @@
       '<div id="saveStatus"></div>' +
       '</div>';
     document.getElementById("notesInput").value = a.notes || "";
+    document.getElementById("notesInput").addEventListener("input", updateSaveState);
     var saveBtn = document.getElementById("saveBtn");
     // Condition starts at the saved value (if any); Save stays disabled
     // until a condition is picked and, except for No Sidewalk, at least
@@ -991,6 +1026,7 @@
       priorityBtn.addEventListener("click", function () {
         var on = priorityBtn.classList.toggle("checked");
         priorityBtn.setAttribute("aria-pressed", on ? "true" : "false");
+        updateSaveState();
       });
     }
     saveBtn.addEventListener("click", function () {
@@ -1038,12 +1074,17 @@
 
   // Save is enabled only when a condition is picked and, except for
   // "No Sidewalk" (whose Surface boxes are disabled), at least one
-  // surface is picked.
+  // surface is picked. A checked Priority Fix also requires a note.
   function updateSaveState() {
     var sb = document.getElementById("saveBtn");
     if (!sb) return;
+    var priEl = document.getElementById("priorityBox");
+    var notesEl = document.getElementById("notesInput");
+    var priorityOn = priEl ? priEl.classList.contains("checked") : false;
+    var notesEmpty = notesEl ? notesEl.value.trim() === "" : true;
     sb.disabled = selectedCondition === null ||
-      (selectedCondition !== 0 && selectedValues("surface").length === 0);
+      (selectedCondition !== 0 && selectedValues("surface").length === 0) ||
+      (priorityOn && notesEmpty);
   }
 
   function setStatus(text, cls) {
@@ -1345,6 +1386,10 @@
     swPriorityFlags = e.target.checked;
     renderLayer();
   });
+  document.getElementById("swCurbRamps").addEventListener("change", function (e) {
+    swCurbRamps = e.target.checked;
+    renderLayer();
+  });
   // Parcel filter checkboxes
   document.getElementById("pAssessed").addEventListener("change", function (e) {
     pShowAssessed = e.target.checked;
@@ -1400,6 +1445,28 @@
             "Parcels still load, but assessments need the segments table — run <code>sql/segments.sql</code> (see README)."
           );
         });
+    })
+    .then(function () {
+      // Curb ramps (triangles only for now; the survey comes later).
+      // Missing table (SQL not run yet) just means no dots.
+      return fetchAll("/rest/v1/curb_ramps?select=id,parcelgrid,geom&order=id")
+        .then(function (crows) {
+          curbRamps = crows.map(function (r) {
+            // The stored geometry is a 3 m box centered on the ramp
+            // point; the dot goes at the box centroid, i.e. the ramp
+            // point itself.
+            var ring = r.geom.coordinates[0];
+            var minLng = Infinity, maxLng = -Infinity, minLat = Infinity, maxLat = -Infinity;
+            ring.forEach(function (p) {
+              if (p[0] < minLng) minLng = p[0];
+              if (p[0] > maxLng) maxLng = p[0];
+              if (p[1] < minLat) minLat = p[1];
+              if (p[1] > maxLat) maxLat = p[1];
+            });
+            return { type: "Feature", properties: { id: r.id, parcelgrid: r.parcelgrid }, geometry: { type: "Point", coordinates: [(minLng + maxLng) / 2, (minLat + maxLat) / 2] } };
+          });
+        })
+        .catch(function () { curbRamps = []; });
     })
     .then(function () {
       return fetchAll("/rest/v1/segment_assessments?select=segment_id,condition,surface,issues,priority_fix,notes,assessed_at&order=segment_id")
