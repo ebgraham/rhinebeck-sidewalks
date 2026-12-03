@@ -134,7 +134,7 @@
 
   // Bump this (and the ?v= on the script tags in index.html) on every
   // app.js change so browsers fetch the new file instead of a cached one.
-  var APP_VERSION = 112;
+  var APP_VERSION = 131;
   var versionEl = document.getElementById("appVersion");
   if (versionEl) versionEl.textContent = "v" + APP_VERSION;
 
@@ -169,6 +169,20 @@
   }
   var SURFACES = ["Bluestone", "Concrete", "Asphalt", "Brick / Pavers", "Gravel", "Other"];
   var ISSUES = ["Lifted", "Cracked", "Worn", "Grass / Dirt", "Narrow", "Other"];
+
+  // Curb ramp assessment: ONE Yes/No question (v127, Dec 3, 2026 —
+  // back from the v126 three questions). One boolean: a missing ramp
+  // is a No. No Surface field: ramps are concrete.
+  var RAMP_QUESTION = "Is the curb ramp in safe condition, flush to the street without gaps, and connecting to all adjacent sidewalks?";
+
+  // Panel / Data panel status for one ramp assessment: just the dot —
+  // green Yes, red No, gray when unassessed. No text label.
+  function rampRowStatus(ra) {
+    if (!ra || typeof ra.pass !== "boolean") {
+      return '<span class="segDot" style="background:#4b5563"></span>';
+    }
+    return '<span class="segDot" style="background:' + (ra.pass ? "#2ca25f" : "#d73027") + '"></span>';
+  }
 
   // MapLibre + OpenFreeMap vector tiles: the base map is vectors, so it
   // stays crisp at every zoom (no upscaled raster tiles), the Liberty style
@@ -220,79 +234,149 @@
     }
     // Invisible wide hit layer for easier tapping (does not affect visual line width).
     map.addLayer({ id: "segments-hit", type: "line", source: "segments", layout: { visibility: "none", "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#000", "line-opacity": 0, "line-width": 24 } });
-    // Priority flags: a red flag planted at the midpoint of every
-    // priority_fix segment. Drawn on a canvas (no asset file) with a
-    // white outline so it reads on any condition color, including red
-    // Damaged lines. Pixel ratio 2 keeps it crisp on retina screens.
+    // Priority flag: a red rectangular pennant on a plain white pole —
+    // no outline on the pole, so it only reads where it crosses a line
+    // or a marker. The pole base is the feature point (the segment
+    // midpoint, or the center of the ramp circle). Drawn on a canvas (no
+    // asset file). Pixel ratio 2 keeps it crisp on retina screens.
+    // (v123: replaces the red map pin — the user's pick from the
+    // flag-only mockup, white-pole variant without the dark outline.)
     var flagCanvas = document.createElement("canvas");
     flagCanvas.width = 48; flagCanvas.height = 48;
     var fctx = flagCanvas.getContext("2d");
     fctx.lineJoin = "round"; fctx.lineCap = "round";
-    fctx.strokeStyle = "#fff"; fctx.lineWidth = 7;
-    fctx.beginPath(); fctx.moveTo(9, 44); fctx.lineTo(9, 8); fctx.stroke();
-    fctx.strokeStyle = "#374151"; fctx.lineWidth = 3;
-    fctx.beginPath(); fctx.moveTo(9, 44); fctx.lineTo(9, 8); fctx.stroke();
+    // White pole, no outline. The pole sits at canvas x=8, not x=9:
+    // the pennant's white border is a centered stroke, so only its outer
+    // half shows (x=6.5–9) — a pole at x=9 would sit 1px right of the
+    // outline it should extend from.
+    fctx.strokeStyle = "#fff"; fctx.lineWidth = 3;
+    fctx.beginPath(); fctx.moveTo(8, 44); fctx.lineTo(8, 8); fctx.stroke();
+    // Red rectangular pennant with a white border.
     fctx.beginPath();
-    fctx.moveTo(9, 8); fctx.lineTo(32, 8); fctx.lineTo(26, 16); fctx.lineTo(32, 24); fctx.lineTo(9, 24); fctx.closePath();
+    fctx.moveTo(9, 8); fctx.lineTo(32, 8); fctx.lineTo(32, 24); fctx.lineTo(9, 24); fctx.closePath();
     fctx.strokeStyle = "#fff"; fctx.lineWidth = 5; fctx.stroke();
     fctx.fillStyle = "#d73027"; fctx.fill();
     map.addImage("priority-flag", { width: 48, height: 48, data: fctx.getImageData(0, 0, 48, 48).data }, { pixelRatio: 2 });
     map.addSource("priority-flags", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-    var flagLayerSpec = { id: "priority-flags", type: "symbol", source: "priority-flags", layout: { visibility: "none", "icon-image": "priority-flag", "icon-size": 1.0, "icon-anchor": "bottom-left", "icon-allow-overlap": true, "icon-ignore-placement": true } };
+    var flagLayerSpec = { id: "priority-flags", type: "symbol", source: "priority-flags", layout: { visibility: "none", "icon-image": "priority-flag", "icon-size": ["interpolate", ["linear"], ["zoom"], 12, 0.5, 15, 0.75, 18, 1.0], "icon-anchor": "bottom-left", "icon-offset": [-4, 2], "icon-allow-overlap": true, "icon-ignore-placement": true } };
     map.addLayer(flagLayerSpec);
     if (!map.getLayer("priority-flags")) map.addLayer(flagLayerSpec);
-    // Curb ramps: a dark gray triangle at each ramp point (one per
-    // corner lot at a street intersection, plus mid-block ramps). The
-    // triangle is centered exactly on the ramp point, so it sits on the
-    // corner instead of floating next to it like the old 3 m gray boxes.
-    // Dark gray + white border is outside the condition palette so it
-    // never reads as an assessed sidewalk. It shrinks as you zoom out
-    // (icon-size interpolates with zoom) and is about half the size of
-    // the old 6 px blue dot at street zoom. Toggled from Settings →
-    // Sidewalks (checkbox, default off). No click handler: taps fall
-    // through to the parcel underneath.
-    // Canvas-drawn like the priority flag (no asset file); pixel ratio
-    // 2 keeps it crisp on retina screens.
-    var triCanvas = document.createElement("canvas");
-    triCanvas.width = 48; triCanvas.height = 48;
-    var tctx = triCanvas.getContext("2d");
-    tctx.lineJoin = "round";
-    tctx.beginPath();
-    tctx.moveTo(24, 5); tctx.lineTo(43, 43); tctx.lineTo(5, 43); tctx.closePath();
-    tctx.strokeStyle = "#fff"; tctx.lineWidth = 8; tctx.stroke();
-    tctx.fillStyle = "#374151"; tctx.fill();
-    map.addImage("curb-ramp-triangle", { width: 48, height: 48, data: tctx.getImageData(0, 0, 48, 48).data }, { pixelRatio: 2 });
+    // Curb ramps: a dark gray circle with a white ramp-profile glyph
+    // inside (sidewalk level, slope down, street level — the side view
+    // of a curb ramp), one per corner lot at a street intersection, plus
+    // mid-block ramps. The marker is centered exactly on the ramp point,
+    // so it sits on the corner instead of floating next to it like the
+    // old 3 m gray boxes. Dark gray + white ring is outside the
+    // condition palette so an unassessed ramp never reads as an assessed
+    // sidewalk. It shrinks as you zoom out (icon-size interpolates with
+    // zoom) and is about half the size of the old 6 px blue dot at
+    // street zoom. Toggled from Settings → Sidewalks (checkbox, default
+    // on since v120). Tapping a marker selects that ramp and opens its form (same
+    // deferral pattern as the priority pins). Assessed ramps recolor by
+    // their answer via the per-feature "color" property ("yes" when the
+    // answer is Yes, "fail" when No, "" when unassessed);
+    // the layer's icon-image expression picks the matching image,
+    // defaulting to dark gray. Canvas-drawn like the priority flag (no
+    // asset file); pixel ratio 2 keeps it crisp on retina screens.
+    // (v115: the dark gray triangle is replaced by this circle + ramp
+    // profile, the user's pick from the icon mockup.)
+    function rampMarkerImage(fill) {
+      var c = document.createElement("canvas");
+      c.width = 48; c.height = 48;
+      var x = c.getContext("2d");
+      x.beginPath();
+      x.arc(24, 24, 20, 0, Math.PI * 2);
+      x.fillStyle = fill; x.fill();
+      x.strokeStyle = "#fff"; x.lineWidth = 5; x.stroke();
+      x.strokeStyle = "#fff"; x.lineWidth = 3.5;
+      x.lineCap = "round"; x.lineJoin = "round";
+      x.beginPath();
+      x.moveTo(13, 18); x.lineTo(22, 18); x.lineTo(28, 30); x.lineTo(36, 30);
+      x.stroke();
+      return { width: 48, height: 48, data: x.getImageData(0, 0, 48, 48).data };
+    }
+    map.addImage("curb-ramp-marker", rampMarkerImage("#374151"), { pixelRatio: 2 });
+    map.addImage("curb-ramp-marker-yes", rampMarkerImage("#2ca25f"), { pixelRatio: 2 });
+    map.addImage("curb-ramp-marker-fail", rampMarkerImage("#d73027"), { pixelRatio: 2 });
     map.addSource("curb-ramps", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-    var curbLayerSpec = { id: "curb-ramps-triangle", type: "symbol", source: "curb-ramps", layout: { "icon-image": "curb-ramp-triangle", "icon-size": ["interpolate", ["linear"], ["zoom"], 12, 0.16, 15, 0.32, 18, 0.96], "icon-anchor": "center", "icon-allow-overlap": true, "icon-ignore-placement": true } };
+    var curbLayerSpec = { id: "curb-ramps-marker", type: "symbol", source: "curb-ramps", layout: { "icon-image": ["match", ["get", "color"], "yes", "curb-ramp-marker-yes", "fail", "curb-ramp-marker-fail", "curb-ramp-marker"], "icon-size": ["interpolate", ["linear"], ["zoom"], 12, 0.16, 15, 0.32, 18, 0.96], "icon-anchor": "center", "icon-allow-overlap": true, "icon-ignore-placement": true } };
     map.addLayer(curbLayerSpec);
-    if (!map.getLayer("curb-ramps-triangle")) map.addLayer(curbLayerSpec);
+    if (!map.getLayer("curb-ramps-marker")) map.addLayer(curbLayerSpec);
+    // Priority flags on ramps: the same red flag as the sidewalk
+    // priority markers, planted at the ramp point. (v117: v114 shipped
+    // the ramp survey without a map marker, so a priority-fix ramp
+    // showed nothing on the map — only a row in the Data panel. v121:
+    // the pennant flag became a map pin; v123: back to a flag, this time
+    // a rectangular pennant on a plain white pole.) The pole is drawn at
+    // canvas x=8 with its base at y=44, and the anchor is the image's
+    // bottom-left corner (canvas 0,48); at pixelRatio 2 that puts the
+    // pole base 4px right and 2px above the ramp point. The icon-offset
+    // cancels it, so the pole stands exactly on the ramp point — the
+    // center of the circle marker. (v124: the pole was at x=9, which is
+    // the pennant path's left edge — but the border is a centered stroke
+    // so only its outer half shows, and the pole sat 1px right of the
+    // outline. At x=8 it is centered on the visible outline.) The offset is multiplied
+    // by icon-size at render (MapLibre v4 behavior — the site pins
+    // maplibre-gl@4), so it stays exact while the icon-size below
+    // scales the flag with zoom. (v122: the markers were a fixed 24 px,
+    // so as you zoomed out the map shrank around them and they loomed
+    // larger. v123: the flags scale with zoom on gentler stops than the
+    // ramp markers (12→0.5, 15→0.75, 18→1.0) — still smaller when zoomed
+    // out, but big enough to spot at village zoom.)
+    map.addSource("ramp-priority-flags", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    var rampFlagLayerSpec = { id: "ramp-priority-flags", type: "symbol", source: "ramp-priority-flags", layout: { visibility: "none", "icon-image": "priority-flag", "icon-size": ["interpolate", ["linear"], ["zoom"], 12, 0.5, 15, 0.75, 18, 1.0], "icon-anchor": "bottom-left", "icon-offset": [-4, 2], "icon-allow-overlap": true, "icon-ignore-placement": true } };
+    map.addLayer(rampFlagLayerSpec);
+    if (!map.getLayer("ramp-priority-flags")) map.addLayer(rampFlagLayerSpec);
     map.on("mouseenter", "segments-hit", function () { map.getCanvas().style.cursor = "pointer"; });
     map.on("mouseleave", "segments-hit", function () { map.getCanvas().style.cursor = ""; });
     map.on("mouseenter", "parcels-fill", function () { map.getCanvas().style.cursor = "pointer"; });
     map.on("mouseleave", "parcels-fill", function () { map.getCanvas().style.cursor = ""; });
     map.on("mouseenter", "priority-flags", function () { map.getCanvas().style.cursor = "pointer"; });
     map.on("mouseleave", "priority-flags", function () { map.getCanvas().style.cursor = ""; });
+    map.on("mouseenter", "curb-ramps-marker", function () { map.getCanvas().style.cursor = "pointer"; });
+    map.on("mouseleave", "curb-ramps-marker", function () { map.getCanvas().style.cursor = ""; });
+    map.on("mouseenter", "ramp-priority-flags", function () { map.getCanvas().style.cursor = "pointer"; });
+    map.on("mouseleave", "ramp-priority-flags", function () { map.getCanvas().style.cursor = ""; });
     // Click handlers per layer (the layer-click mechanism is the proven
     // one here). Both layers are visible now, so both handlers fire on
     // a line tap — the parcel handler defers when the tap also hits a
-    // sidewalk line, so the line wins. The flag sits on the line, so the
-    // line and parcel handlers likewise defer when the tap hits a flag,
-    // and the flag handler selects the segment.
+    // sidewalk line, so the line wins. The flag's pole base sits on the
+    // line, so the line and parcel handlers likewise defer when the tap
+    // hits a flag, and the flag handler selects the segment.
     map.on("click", "priority-flags", function (e) {
       if (e.features && e.features.length) {
         var sid = e.features[0].properties.id;
         guardUnsavedChanges(function () { selectSegment(sid); });
       }
     });
+    // The marker sits on the parcel corner (and on the segment lines
+    // meeting there), so the line and parcel handlers defer when the tap
+    // hits a marker, and the marker handler selects the ramp. A ramp
+    // flag is planted at the same point, so the marker handler likewise
+    // defers when the tap hits the flag, and the flag handler selects
+    // the ramp.
+    map.on("click", "ramp-priority-flags", function (e) {
+      if (e.features && e.features.length) {
+        var rid = e.features[0].properties.id;
+        guardUnsavedChanges(function () { selectRamp(rid); });
+      }
+    });
+    map.on("click", "curb-ramps-marker", function (e) {
+      if (map.queryRenderedFeatures(e.point, { layers: ["ramp-priority-flags"] }).length) return;
+      if (e.features && e.features.length) {
+        var rid = e.features[0].properties.id;
+        guardUnsavedChanges(function () { selectRamp(rid); });
+      }
+    });
     map.on("click", "segments-hit", function (e) {
-      if (map.queryRenderedFeatures(e.point, { layers: ["priority-flags"] }).length) return;
+      if (map.queryRenderedFeatures(e.point, { layers: ["priority-flags", "curb-ramps-marker", "ramp-priority-flags"] }).length) return;
       if (e.features && e.features.length) {
         var sid = e.features[0].properties.id;
         guardUnsavedChanges(function () { selectSegment(sid); });
       }
     });
     map.on("click", "parcels-fill", function (e) {
-      if (map.queryRenderedFeatures(e.point, { layers: ["segments-hit", "priority-flags"] }).length) return;
+      if (map.queryRenderedFeatures(e.point, { layers: ["segments-hit", "priority-flags", "curb-ramps-marker", "ramp-priority-flags"] }).length) return;
       if (e.features && e.features.length) {
         var grid = e.features[0].properties.parcelgrid;
         guardUnsavedChanges(function () { selectParcel(grid); });
@@ -301,11 +385,12 @@
     // Tapping empty map (no parcel, no segment) dismisses the selection
     // and hides the panel.
     map.on("click", function (e) {
-      var hits = map.queryRenderedFeatures(e.point, { layers: ["parcels-fill", "segments-hit", "priority-flags"] });
-      if (!hits.length && (selectedGrid !== null || selectedSegmentId !== null)) {
+      var hits = map.queryRenderedFeatures(e.point, { layers: ["parcels-fill", "segments-hit", "priority-flags", "curb-ramps-marker", "ramp-priority-flags"] });
+      if (!hits.length && (selectedGrid !== null || selectedSegmentId !== null || selectedRampId !== null)) {
         guardUnsavedChanges(function () {
           selectedGrid = null;
           selectedSegmentId = null;
+          selectedRampId = null;
           renderLayer();
           doHidePanel();
         });
@@ -461,14 +546,16 @@
   var pendingDismissAction = null; // action to run after save/discard in unsaved dialog
 
   function doHidePanel() {
-    // Fully dismissing the panel also deselects the parcel (and segment),
-    // so no highlight lingers on the map. This does NOT run when the panel
-    // still shows the parcel's segment list: going back to that list uses
-    // selectParcel, which never calls this. It also does not run before
-    // the unsaved-changes dialog: hidePanel only stores this as the
-    // pending action, so the selection survives until Save or Discard.
+    // Fully dismissing the panel also deselects the parcel (and segment
+    // or ramp), so no highlight lingers on the map. This does NOT run
+    // when the panel still shows the parcel's segment list: going back
+    // to that list uses selectParcel, which never calls this. It also
+    // does not run before the unsaved-changes dialog: hidePanel only
+    // stores this as the pending action, so the selection survives until
+    // Save or Discard.
     selectedGrid = null;
     selectedSegmentId = null;
+    selectedRampId = null;
     renderLayer();
     panel.classList.add("collapsed");
     syncMapDuringTransition(900);
@@ -491,9 +578,11 @@
     if (dlg) dlg.hidden = true;
   }
   // Clear-confirmation dialog (styled like the Unsaved Changes dialog,
-  // not the native browser popup). pendingClearId holds the segment
-  // being cleared while the dialog is open.
+  // not the native browser popup). pendingClearId holds the segment or
+  // ramp being cleared while the dialog is open; pendingClearKind says
+  // which (default "segment").
   var pendingClearId = null;
+  var pendingClearKind = "segment";
   function showClearDialog(id) {
     pendingClearId = id;
     var dlg = document.getElementById("clearDialog");
@@ -556,14 +645,20 @@
   document.getElementById("clearConfirmBtn").addEventListener("click", function () {
     hideClearDialog();
     var id = pendingClearId;
+    var kind = pendingClearKind;
     pendingClearId = null;
-    if (id != null) saveAssessment(id, null);
+    pendingClearKind = "segment";
+    if (id != null) {
+      if (kind === "ramp") saveRampAssessment(id, null);
+      else saveAssessment(id, null);
+    }
   });
   ["clearCancelBtn", "clearCloseBtn"].forEach(function (btnId) {
     var b = document.getElementById(btnId);
     if (b) b.addEventListener("click", function () {
       hideClearDialog();
       pendingClearId = null; // stay on the form, keep the assessment
+      pendingClearKind = "segment";
     });
   });
 
@@ -613,6 +708,10 @@
   var parcels = []; // GeoJSON features
   var segments = []; // GeoJSON features: one per (parcel, street)
   var curbRamps = []; // GeoJSON features: Point at each ramp point (centroid of the stored box)
+  var rampsByParcel = {}; // parcelgrid -> [ramp features]
+  var rampById = {}; // ramp id -> feature
+  var rampAssessments = {}; // ramp id -> {pass, priority_fix, notes, assessed_at, source}
+  var rampSaving = false; // true once the curb_ramp_assessments table answers
   var segmentsByParcel = {}; // parcelgrid -> [segment features]
   var segmentById = {}; // segment id -> feature
   var segAssessments = {}; // segment id -> {condition, surface, issues, priority_fix, notes, assessed_at, source}
@@ -626,13 +725,15 @@
   var swShowAssessed = true;
   var swShowUnassessed = false;
   var swPriorityFlags = true;
-  var swCurbRamps = false;
+  var swCurbRamps = true;
   var showParcels = true;
   var pShowAssessed = true;
   var pShowUnassessed = true;
   var selectedGrid = null;
   var selectedSegmentId = null;
+  var selectedRampId = null;
   var selectedCondition = null; // condition picked in the form (1-5), null = none
+  var selectedRampPass = null; // ramp Yes/No answer picked in the form, null = unanswered
   var formBaseline = null; // saved form state for unsaved-changes detection
 
   var statsEl = document.getElementById("stats");
@@ -688,6 +789,22 @@
       if (segAssessments[id].source === "local") local[id] = segAssessments[id];
     });
     localStorage.setItem("rhinebeck-segment-assessments", JSON.stringify(local));
+  }
+
+  function loadLocalRampAssessments() {
+    try {
+      return JSON.parse(localStorage.getItem("rhinebeck-ramp-assessments") || "{}");
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveLocalRampAssessments() {
+    var local = {};
+    Object.keys(rampAssessments).forEach(function (id) {
+      if (rampAssessments[id].source === "local") local[id] = rampAssessments[id];
+    });
+    localStorage.setItem("rhinebeck-ramp-assessments", JSON.stringify(local));
   }
 
   // Parcels: blue outline always. Selected parcel gets a light blue fill
@@ -781,6 +898,90 @@
     return coords[coords.length - 1];
   }
 
+  // Ramp marker features, rebuilt on every render so an assessed ramp
+  // recolors immediately after a save or clear. The "color" property
+  // ("yes" when the answer is Yes, "fail" when No, "" when unassessed)
+  // drives the layer's icon-image match expression.
+  function buildCurbRampFeatures() {
+    return curbRamps.map(function (f) {
+      var a = rampAssessments[f.properties.id];
+      var color = "";
+      if (a && typeof a.pass === "boolean") {
+        color = a.pass ? "yes" : "fail";
+      }
+      return { type: "Feature", properties: { id: f.properties.id, parcelgrid: f.properties.parcelgrid, color: color }, geometry: f.geometry };
+    });
+  }
+
+  // Street name without the duplicate-segment suffix ("MONTGOMERY ST 2"
+  // is the same road as "MONTGOMERY ST") or a trailing direction ("N").
+  function baseStreetName(name) {
+    return String(name || "").replace(/ (2|3|N)$/, "");
+  }
+
+  // Distance in degrees from a point to one segment of a LineString.
+  function pointToSegmentDistance(pt, a, b) {
+    var dx = b[0] - a[0], dy = b[1] - a[1];
+    var len2 = dx * dx + dy * dy;
+    var t = len2 ? ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    var px = a[0] + t * dx, py = a[1] + t * dy;
+    var ddx = pt[0] - px, ddy = pt[1] - py;
+    return Math.sqrt(ddx * ddx + ddy * ddy);
+  }
+
+  // Distance in degrees from a point to a LineString (min over segments).
+  function pointToLineDistance(pt, coords) {
+    var best = Infinity;
+    for (var i = 1; i < coords.length; i++) {
+      var d = pointToSegmentDistance(pt, coords[i - 1], coords[i]);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  // The corner street pair for a ramp, derived at render from the
+  // sidewalk segments: the streets whose frontage lines run through the
+  // ramp point. The curb_ramps table stores no street name, so the label
+  // comes from geometry. Any segment in the village counts, not just the
+  // parcel's own — 13 ramps sit on parcels with no segments of their own
+  // (their corner is defined by neighbouring frontages). Two streets at
+  // a corner ("MILL ST × SOUTH ST"), one for a mid-block ramp, and the
+  // closest street however far when the ramp sits off every frontage.
+  // Verified against live data Dec 1, 2026: 93 two-street, 15
+  // one-street, 0 unlabeled out of 108 ramps.
+  function rampBaseLabel(ramp) {
+    if (!segments.length) return "Curb Ramp";
+    var pt = ramp.geometry.coordinates;
+    var scored = segments.map(function (s) {
+      return { name: baseStreetName(s.properties.street_name), d: pointToLineDistance(pt, s.geometry.coordinates) };
+    }).sort(function (a, b) { return a.d - b.d; });
+    var d1 = scored[0].d;
+    var near = [];
+    scored.forEach(function (s) {
+      if (s.d < d1 + 0.0001 && s.d < 0.0005 && near.indexOf(s.name) === -1) near.push(s.name);
+    });
+    if (near.length >= 2) return near[0] + " × " + near[1];
+    if (near.length === 1) return near[0];
+    return scored[0].name;
+  }
+
+  // The panel label for a ramp: the base street label, numbered when
+  // the parcel has two or more ramps on the same road. Two ramps with
+  // no cross road derive the same single-street label, so the panel
+  // would show two identical rows — the number (1, 2, 3, in ramp-id
+  // order) tells them apart. A ramp whose label is unique on its
+  // parcel keeps the plain label.
+  function rampStreetLabel(ramp) {
+    var base = rampBaseLabel(ramp);
+    var siblings = (rampsByParcel[ramp.properties.parcelgrid] || [])
+      .filter(function (f) { return rampBaseLabel(f) === base; })
+      .sort(function (a, b) { return a.properties.id - b.properties.id; });
+    if (siblings.length < 2) return base;
+    var idx = siblings.findIndex(function (f) { return f.properties.id === ramp.properties.id; });
+    return base + " " + (idx + 1);
+  }
+
   function renderLayer() {
     if (!map.getSource("parcels")) return; // map style not loaded yet; the load handler re-renders
     var feats = visibleFeatures().map(function (f) {
@@ -844,12 +1045,30 @@
     if (map.getLayer("priority-flags")) {
       map.setLayoutProperty("priority-flags", "visibility", (showSidewalks && swPriorityFlags) ? "visible" : "none");
     }
-    // Curb ramp triangles: toggled from Settings → Sidewalks.
+    // Curb ramp markers: toggled from Settings → Sidewalks.
     if (map.getSource("curb-ramps")) {
-      map.getSource("curb-ramps").setData({ type: "FeatureCollection", features: curbRamps });
+      map.getSource("curb-ramps").setData({ type: "FeatureCollection", features: buildCurbRampFeatures() });
     }
-    if (map.getLayer("curb-ramps-triangle")) {
-      map.setLayoutProperty("curb-ramps-triangle", "visibility", swCurbRamps ? "visible" : "none");
+    if (map.getLayer("curb-ramps-marker")) {
+      map.setLayoutProperty("curb-ramps-marker", "visibility", swCurbRamps ? "visible" : "none");
+    }
+    // Ramp priority flags: one red flag at every priority-fix ramp.
+    // They follow the ramp markers (Curb Ramps toggle) and the Priority
+    // Fixes toggle, like the sidewalk flags follow the Sidewalks layer
+    // and the same toggle.
+    if (map.getSource("ramp-priority-flags")) {
+      var rampFlagFeats = curbRamps
+        .filter(function (f) {
+          var a = rampAssessments[f.properties.id];
+          return a && a.priority_fix;
+        })
+        .map(function (f) {
+          return { type: "Feature", properties: { id: f.properties.id }, geometry: f.geometry };
+        });
+      map.getSource("ramp-priority-flags").setData({ type: "FeatureCollection", features: rampFlagFeats });
+    }
+    if (map.getLayer("ramp-priority-flags")) {
+      map.setLayoutProperty("ramp-priority-flags", "visibility", (swCurbRamps && swPriorityFlags) ? "visible" : "none");
     }
     renderStats();
   }
@@ -887,6 +1106,7 @@
   function selectParcel(grid) {
     selectedGrid = grid;
     selectedSegmentId = null;
+    selectedRampId = null;
     // Remove back button when showing parcel list
     var oldBack = document.getElementById("backBtn");
     if (oldBack) oldBack.remove();
@@ -912,6 +1132,15 @@
       }
       return '<button type="button" class="segRow" data-segment="' + s.properties.id + '"><span>' + escapeHtml(s.properties.street_name) + "</span><span>" + status + "</span></button>";
     }).join("") : '<p class="segEmpty">No sidewalk segments — this parcel does not front a street in the county roads data.</p>';
+    // Curb Ramps: one row per ramp on the parcel, same styling as the
+    // sidewalk rows (status dot + three-question summary). Only parcels
+    // with a ramp get the section.
+    var ramps = rampsByParcel[grid] || [];
+    var rampListHtml = ramps.map(function (r) {
+      var ra = rampAssessments[r.properties.id];
+      var status = rampRowStatus(ra);
+      return '<button type="button" class="segRow" data-ramp="' + r.properties.id + '"><span>' + escapeHtml(rampStreetLabel(r)) + "</span><span>" + status + "</span></button>";
+    }).join("");
     panelEl.innerHTML =
       "<h2>" + escapeHtml(props.address || "No address on file") + "</h2>" +
       '<div class="meta">Parcel: ' + escapeHtml(props.printkey || grid) +
@@ -921,11 +1150,18 @@
         : "") +
       "</div>" +
       "<label>Sidewalks</label>" +
-      listHtml;
-    panelEl.querySelectorAll(".segRow").forEach(function (btn) {
+      listHtml +
+      (ramps.length ? "<label>Curb Ramps</label>" + rampListHtml : "");
+    panelEl.querySelectorAll(".segRow[data-segment]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var sid = parseInt(btn.getAttribute("data-segment"), 10);
         guardUnsavedChanges(function () { selectSegment(sid); });
+      });
+    });
+    panelEl.querySelectorAll(".segRow[data-ramp]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var rid = parseInt(btn.getAttribute("data-ramp"), 10);
+        guardUnsavedChanges(function () { selectRamp(rid); });
       });
     });
     // Zoom to the parcel.
@@ -937,6 +1173,7 @@
     var seg = segmentById[id];
     if (!seg) return;
     selectedSegmentId = id;
+    selectedRampId = null;
     var grid = seg.properties.parcelgrid;
     selectedGrid = grid;
     if (panel.classList.contains("hidden")) showPanel();
@@ -981,7 +1218,7 @@
       '<span class="checkBox"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 8.5l3.2 3.2L13 5" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>' +
       'Priority Fix</button>' +
       "</div>" +
-      '<label for="notesInput">Notes (required when Priority Fix is checked)</label>' +
+      '<label for="notesInput" id="notesLabel">Notes</label>' +
       '<textarea id="notesInput" placeholder="sidewalk notes ..."></textarea>' +
       '<button class="btn danger-outline clearFlowBtn" id="clearBtnFlow" type="button">Clear Assessment</button>' +
       '<div class="formActions">' +
@@ -997,7 +1234,9 @@
     // one surface is picked.
     var condNum = Number(a.condition);
     selectedCondition = (condNum >= 0 && condNum <= 4) ? condNum : null;
+    selectedRampPass = null;
     updateSaveState();
+    updateNotesLabel();
     captureFormBaseline(a);
     updateScrollFade();
     document.querySelectorAll(".condBox").forEach(function (btn) {
@@ -1027,6 +1266,7 @@
         var on = priorityBtn.classList.toggle("checked");
         priorityBtn.setAttribute("aria-pressed", on ? "true" : "false");
         updateSaveState();
+        updateNotesLabel();
       });
     }
     saveBtn.addEventListener("click", function () {
@@ -1055,6 +1295,114 @@
     map.fitBounds(boundsOfFeatures([seg]), { padding: 60, maxZoom: 19 });
   }
 
+  // Ramp panel: the assessment form for one curb ramp. Mirrors the
+  // segment form, but three condition levels, no Surface (ramps are
+  // concrete), and the ramp-specific issue list. Same edit gating
+  // (password popup only on Save/Clear) and the same Priority Fix
+  // requires-a-note rule as the sidewalk form.
+  function selectRamp(id) {
+    var ramp = rampById[id];
+    if (!ramp) return;
+    selectedRampId = id;
+    selectedSegmentId = null;
+    var grid = ramp.properties.parcelgrid;
+    selectedGrid = grid;
+    if (panel.classList.contains("hidden")) showPanel();
+    if (typeof closeSuggestions === "function") closeSuggestions();
+    renderLayer();
+    var parcelProps = null;
+    for (var i = 0; i < parcels.length; i++) {
+      if (parcels[i].properties.parcelgrid === grid) { parcelProps = parcels[i].properties; break; }
+    }
+    var a = rampAssessments[id] || {};
+    // Back button goes in the header next to Hide
+    var panelHeader = document.getElementById("panelHeader");
+    var oldBack = document.getElementById("backBtn");
+    if (oldBack) oldBack.remove();
+    var backBtnEl = document.createElement("button");
+    backBtnEl.type = "button";
+    backBtnEl.className = "btn secondary";
+    backBtnEl.id = "backBtn";
+    backBtnEl.innerHTML = "\u2190 <span class=\"backFull\">Back to parcel</span><span class=\"backShort\">Back to parcel</span>";
+    panelHeader.insertBefore(backBtnEl, panelHeader.firstChild);
+    backBtnEl.addEventListener("click", function () {
+      guardUnsavedChanges(function () { selectParcel(grid); });
+    });
+    panelEl.innerHTML =
+      "<h2>" + escapeHtml((parcelProps && parcelProps.address) || "No address on file") + "</h2>" +
+      '<div class="meta">Curb ramp on ' + escapeHtml(rampStreetLabel(ramp)) +
+      "<br>Parcel: " + escapeHtml((parcelProps && parcelProps.printkey) || grid) + "</div>" +
+      '<label class="qLabel">' + escapeHtml(RAMP_QUESTION) + '</label>' +
+      '<div class="ynRow">' +
+      '<button type="button" class="ynBtn yes' + (a.pass === true ? " selected" : "") + '" data-value="yes">Yes</button>' +
+      '<button type="button" class="ynBtn no' + (a.pass === false ? " selected" : "") + '" data-value="no">No</button>' +
+      "</div>" +
+      '<label>Priority</label>' +
+      '<div class="optRow">' +
+      '<button type="button" class="priorityCheck' + (a.priority_fix ? " checked" : "") + '" id="priorityBox" aria-pressed="' + (a.priority_fix ? "true" : "false") + '">' +
+      '<span class="checkBox"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 8.5l3.2 3.2L13 5" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>' +
+      'Priority Fix</button>' +
+      "</div>" +
+      '<label for="notesInput" id="notesLabel">Notes</label>' +
+      '<textarea id="notesInput" placeholder="curb ramp notes ..."></textarea>' +
+      '<button class="btn danger-outline clearFlowBtn" id="clearBtnFlow" type="button">Clear Assessment</button>' +
+      '<div class="formActions">' +
+      '<button class="btn" id="saveBtn" type="button">Save</button> ' +
+      '<button class="btn danger-outline clearFooterBtn" id="clearBtn" type="button">Clear</button>' +
+      '<div id="saveStatus"></div>' +
+      '</div>';
+    document.getElementById("notesInput").value = a.notes || "";
+    document.getElementById("notesInput").addEventListener("input", updateRampSaveState);
+    var saveBtn = document.getElementById("saveBtn");
+    selectedRampPass = (typeof a.pass === "boolean") ? a.pass : null;
+    selectedCondition = null;
+    updateRampSaveState();
+    updateNotesLabel();
+    captureRampBaseline(a);
+    updateScrollFade();
+    document.querySelectorAll(".ynBtn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        selectedRampPass = btn.getAttribute("data-value") === "yes";
+        document.querySelectorAll(".ynBtn").forEach(function (b) { b.classList.remove("selected"); });
+        btn.classList.add("selected");
+        updateRampSaveState();
+      });
+    });
+    var priorityBtn = document.getElementById("priorityBox");
+    if (priorityBtn) {
+      priorityBtn.addEventListener("click", function () {
+        var on = priorityBtn.classList.toggle("checked");
+        priorityBtn.setAttribute("aria-pressed", on ? "true" : "false");
+        updateRampSaveState();
+        updateNotesLabel();
+      });
+    }
+    saveBtn.addEventListener("click", function () {
+      requireEditSession("save this assessment", function () {
+        var priorityFix = document.getElementById("priorityBox").classList.contains("checked");
+        var notes = document.getElementById("notesInput").value.trim();
+        saveRampAssessment(id, selectedRampPass, priorityFix, notes);
+      });
+    });
+    ["clearBtn", "clearBtnFlow"].forEach(function (btnId) {
+      var cb = document.getElementById(btnId);
+      if (cb) cb.addEventListener("click", function () {
+        requireEditSession("clear this assessment", function () {
+          if (rampAssessments[id]) {
+            pendingClearKind = "ramp";
+            showClearDialog(id);
+          } else {
+            resetRampForm();
+          }
+        });
+      });
+    });
+    // Zoom to the ramp: a small box around the point (fitBounds needs
+    // non-zero area).
+    var pt = ramp.geometry.coordinates;
+    map.fitBounds([[pt[0] - 0.0006, pt[1] - 0.0006], [pt[0] + 0.0006, pt[1] + 0.0006]], { padding: 60, maxZoom: 19 });
+  }
+
   // A row of toggle boxes for a multi-select group (Surface / Issues).
   // All boxes in a group share one light color; selected ones get a dark
   // border. cls picks the group's color.
@@ -1072,6 +1420,16 @@
     return out;
   }
 
+  // The "(required...)" hint on the Notes label shows only while
+  // Priority Fix is checked.
+  function updateNotesLabel() {
+    var label = document.getElementById("notesLabel");
+    if (!label) return;
+    var priEl = document.getElementById("priorityBox");
+    var priorityOn = priEl ? priEl.classList.contains("checked") : false;
+    label.textContent = priorityOn ? "Notes (required when Priority Fix is checked)" : "Notes";
+  }
+
   // Save is enabled only when a condition is picked and, except for
   // "No Sidewalk" (whose Surface boxes are disabled), at least one
   // surface is picked. A checked Priority Fix also requires a note.
@@ -1085,6 +1443,19 @@
     sb.disabled = selectedCondition === null ||
       (selectedCondition !== 0 && selectedValues("surface").length === 0) ||
       (priorityOn && notesEmpty);
+  }
+
+  // Ramp Save is enabled only when the question is answered (Yes or
+  // No). A checked Priority Fix also requires a note (same rule as the
+  // sidewalk form).
+  function updateRampSaveState() {
+    var sb = document.getElementById("saveBtn");
+    if (!sb) return;
+    var priEl = document.getElementById("priorityBox");
+    var notesEl = document.getElementById("notesInput");
+    var priorityOn = priEl ? priEl.classList.contains("checked") : false;
+    var notesEmpty = notesEl ? notesEl.value.trim() === "" : true;
+    sb.disabled = selectedRampPass === null || (priorityOn && notesEmpty);
   }
 
   function setStatus(text, cls) {
@@ -1105,16 +1476,36 @@
     if (nt) nt.value = "";
     var sb = document.getElementById("saveBtn");
     if (sb) sb.disabled = true;
+    updateNotesLabel();
   }
 
-  // Read the current form values as a comparable object.
+  // Same reset for the ramp form (Yes/No buttons, no Surface boxes
+  // to clear).
+  function resetRampForm() {
+    selectedRampPass = null;
+    selectedCondition = null;
+    document.querySelectorAll(".ynBtn").forEach(function (el) { el.classList.remove("selected"); });
+    document.querySelectorAll(".priorityCheck").forEach(function (el) { el.classList.remove("checked"); el.setAttribute("aria-pressed", "false"); });
+    var nt = document.getElementById("notesInput");
+    if (nt) nt.value = "";
+    var sb = document.getElementById("saveBtn");
+    if (sb) sb.disabled = true;
+    updateNotesLabel();
+  }
+
+  // Read the current form values as a comparable object. The ramp form
+  // carries one Yes/No answer instead of a condition + surface/issues;
+  // selectedRampId says which form is on screen (selectSegment clears it,
+  // selectRamp clears selectedSegmentId).
   function getFormState() {
     var notesEl = document.getElementById("notesInput");
     var priEl = document.getElementById("priorityBox");
+    var isRamp = selectedRampId != null;
     return {
-      condition: selectedCondition,
-      surface: selectedValues("surface").slice().sort(),
-      issues: selectedValues("issue").slice().sort(),
+      condition: isRamp ? null : selectedCondition,
+      pass: isRamp ? selectedRampPass : null,
+      surface: isRamp ? [] : selectedValues("surface").slice().sort(),
+      issues: isRamp ? [] : selectedValues("issue").slice().sort(),
       priority: priEl ? priEl.classList.contains("checked") : false,
       notes: notesEl ? notesEl.value.trim() : ""
     };
@@ -1125,6 +1516,7 @@
     a = a || {};
     formBaseline = {
       condition: (a.condition >= 0 && a.condition <= 4) ? Number(a.condition) : null,
+      pass: null,
       surface: (a.surface || []).slice().sort(),
       issues: (a.issues || []).slice().sort(),
       priority: !!a.priority_fix,
@@ -1132,8 +1524,24 @@
     };
   }
 
+  // Same baseline for a ramp assessment (one Yes/No answer, no surface,
+  // no condition). The shared getFormState reads the ramp form's DOM the
+  // same way, so the unsaved-changes guard works for both forms.
+  function captureRampBaseline(a) {
+    a = a || {};
+    formBaseline = {
+      condition: null,
+      pass: (typeof a.pass === "boolean") ? a.pass : null,
+      surface: [],
+      issues: [],
+      priority: !!a.priority_fix,
+      notes: (a.notes || "").trim()
+    };
+  }
+
   function statesEqual(x, y) {
     return x.condition === y.condition &&
+      x.pass === y.pass &&
       x.priority === y.priority &&
       x.notes === y.notes &&
       JSON.stringify(x.surface) === JSON.stringify(y.surface) &&
@@ -1228,6 +1636,94 @@
         act3();
       } else {
         setStatus("Saved locally. Run the segments SQL to enable Supabase saving (see README).", "warn");
+      }
+    }
+  }
+
+  // Ramp save: mirrors saveAssessment, but one row per ramp in
+  // curb_ramp_assessments (on_conflict=ramp_id), no surface, and the
+  // answer is one boolean. On success it returns to the parcel page,
+  // where the Curb Ramps section shows the updated answer and the
+  // marker has recolored.
+  function saveRampAssessment(rampId, pass, priorityFix, notes) {
+    if (pass === null || pass === undefined) {
+      // Clearing: delete from Supabase if saving is on, else drop local copy.
+      if (rampSaving) {
+        fetch(BASE + "/rest/v1/curb_ramp_assessments?ramp_id=eq." + encodeURIComponent(rampId), {
+          method: "DELETE",
+          headers: apiHeaders()
+        }).then(function (res) {
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          delete rampAssessments[rampId];
+          saveLocalRampAssessments();
+          renderLayer();
+          resetRampForm();
+          captureRampBaseline({});
+          setStatus("Assessment cleared.", "ok");
+        }).catch(function () {
+          setStatus("Could not clear in Supabase. The record may still exist.", "err");
+        });
+      } else {
+        delete rampAssessments[rampId];
+        saveLocalRampAssessments();
+        renderLayer();
+        resetRampForm();
+        captureRampBaseline({});
+        setStatus("Assessment cleared (was stored locally).", "ok");
+      }
+      return;
+    }
+    var record = {
+      ramp_id: rampId,
+      pass: !!pass,
+      priority_fix: !!priorityFix,
+      notes: notes || null,
+      assessed_at: new Date().toISOString()
+    };
+    if (rampSaving) {
+      // on_conflict=ramp_id is required: without it PostgREST targets the
+      // primary key for the merge, so re-saving an assessed ramp fails with
+      // a 409 duplicate-key error instead of updating the row.
+      fetch(BASE + "/rest/v1/curb_ramp_assessments?on_conflict=ramp_id", {
+        method: "POST",
+        headers: Object.assign(apiHeaders(), { Prefer: "resolution=merge-duplicates" }),
+        body: JSON.stringify(record)
+      }).then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        rampAssessments[rampId] = Object.assign({}, record, { source: "supabase" });
+        renderLayer();
+        // Back to the parcel page: the Curb Ramps section shows the
+        // updated answer for this ramp, which confirms the save.
+        var ramp = rampById[rampId];
+        if (pendingDismissAction) {
+          var act = pendingDismissAction;
+          pendingDismissAction = null;
+          act();
+        } else if (ramp) selectParcel(ramp.properties.parcelgrid);
+      }).catch(function () {
+        rampAssessments[rampId] = Object.assign({}, record, { source: "local" });
+        saveLocalRampAssessments();
+        renderLayer();
+        captureRampBaseline(record);
+        if (pendingDismissAction) {
+          var act2 = pendingDismissAction;
+          pendingDismissAction = null;
+          act2();
+        } else {
+          setStatus("Saved locally only — Supabase write failed.", "warn");
+        }
+      });
+    } else {
+      rampAssessments[rampId] = Object.assign({}, record, { source: "local" });
+      saveLocalRampAssessments();
+      renderLayer();
+      captureRampBaseline(record);
+      if (pendingDismissAction) {
+        var act3 = pendingDismissAction;
+        pendingDismissAction = null;
+        act3();
+      } else {
+        setStatus("Saved locally. Run the curb ramp assessments SQL to enable Supabase saving (see README).", "warn");
       }
     }
   }
@@ -1447,8 +1943,8 @@
         });
     })
     .then(function () {
-      // Curb ramps (triangles only for now; the survey comes later).
-      // Missing table (SQL not run yet) just means no dots.
+      // Curb ramps (markers; the survey form lives in selectRamp).
+      // Missing table (SQL not run yet) just means no markers.
       return fetchAll("/rest/v1/curb_ramps?select=id,parcelgrid,geom&order=id")
         .then(function (crows) {
           curbRamps = crows.map(function (r) {
@@ -1465,8 +1961,14 @@
             });
             return { type: "Feature", properties: { id: r.id, parcelgrid: r.parcelgrid }, geometry: { type: "Point", coordinates: [(minLng + maxLng) / 2, (minLat + maxLat) / 2] } };
           });
+          rampsByParcel = {};
+          rampById = {};
+          curbRamps.forEach(function (f) {
+            (rampsByParcel[f.properties.parcelgrid] = rampsByParcel[f.properties.parcelgrid] || []).push(f);
+            rampById[f.properties.id] = f;
+          });
         })
-        .catch(function () { curbRamps = []; });
+        .catch(function () { curbRamps = []; rampsByParcel = {}; rampById = {}; });
     })
     .then(function () {
       return fetchAll("/rest/v1/segment_assessments?select=segment_id,condition,surface,issues,priority_fix,notes,assessed_at&order=segment_id")
@@ -1493,10 +1995,53 @@
         });
     })
     .then(function () {
+      // Curb ramp assessments (the survey). Missing table (SQL not run
+      // yet) just means ramp saves stay local for now.
+      return fetchAll("/rest/v1/curb_ramp_assessments?select=ramp_id,pass,priority_fix,notes,assessed_at&order=ramp_id")
+        .then(function (rrows) {
+          rampSaving = true;
+          rrows.forEach(function (r) {
+            rampAssessments[r.ramp_id] = {
+              pass: !!r.pass,
+              priority_fix: !!r.priority_fix,
+              notes: r.notes,
+              assessed_at: r.assessed_at,
+              source: "supabase"
+            };
+          });
+        })
+        .catch(function () {
+          rampSaving = false;
+          showBanner(
+            "Curb ramp saving is not set up yet: the <code>curb_ramp_assessments</code> table was not found. " +
+            "Ramp assessments will save in this browser only until you run <code>sql/curb-ramp-assessments-v4.sql</code> (see README)."
+          );
+        });
+    })
+    .then(function () {
       // Merge in any assessments saved locally in this browser.
       var local = loadLocalAssessments();
       Object.keys(local).forEach(function (id) {
         if (!segAssessments[id]) segAssessments[id] = local[id];
+      });
+      var localRamps = loadLocalRampAssessments();
+      Object.keys(localRamps).forEach(function (id) {
+        // v126-shape local rows (safe/flush/connects) convert exactly:
+        // pass is true only when all three were yes. Older shapes are
+        // skipped and read as unassessed.
+        var lr = localRamps[id];
+        if (rampAssessments[id]) return;
+        if (typeof lr.pass === "boolean") {
+          rampAssessments[id] = lr;
+        } else if (typeof lr.safe === "boolean" && typeof lr.flush === "boolean" && typeof lr.connects === "boolean") {
+          rampAssessments[id] = {
+            pass: lr.safe && lr.flush && lr.connects,
+            priority_fix: !!lr.priority_fix,
+            notes: lr.notes,
+            assessed_at: lr.assessed_at,
+            source: "local"
+          };
+        }
       });
       loadingEl.style.display = "none";
       renderLayer();
@@ -1559,6 +2104,23 @@
         priorityList.push({ id: id, address: addr, parcel: parcelId, street: seg ? seg.properties.street_name : "", condition: a.condition });
       }
     });
+    // Curb ramps join the Priority Fixes table (spec default).
+    Object.keys(rampAssessments).forEach(function (id) {
+      var a = rampAssessments[id];
+      if (!a.priority_fix) return;
+      var ramp = rampById[id];
+      var parcelId = ramp ? ramp.properties.parcelgrid : "";
+      var addr = "";
+      for (var pi = 0; pi < parcels.length; pi++) {
+        if (parcels[pi].properties.parcelgrid === parcelId) {
+          addr = parcels[pi].properties.address || parcels[pi].properties.printkey || "";
+          break;
+        }
+      }
+      // Sort priority by worst first: a No ramp sorts with the Damaged
+      // sidewalks, a Yes ramp with the Good ones.
+      priorityList.push({ id: "ramp-" + id, rampId: Number(id), kind: "ramp", address: addr, parcel: parcelId, street: ramp ? rampStreetLabel(ramp) : "", pass: a.pass, condition: a.pass ? 3 : 1 });
+    });
     // Sort priority by worst condition first
     priorityList.sort(function (a, b) { return a.condition - b.condition; });
 
@@ -1615,6 +2177,26 @@
     });
     html += '</table></div></div>';
 
+    // Curb ramps: Yes vs No counts, not an average — ramps don't share
+    // the sidewalk 1-4 scale.
+    var rampsYes = 0;
+    var rampsNo = 0;
+    var rampsAssessed = 0;
+    Object.keys(rampAssessments).forEach(function (id) {
+      var a = rampAssessments[id];
+      if (typeof a.pass !== "boolean") return;
+      rampsAssessed++;
+      if (a.pass) rampsYes++; else rampsNo++;
+    });
+    html += '<div class="chartSection"><h3>Curb Ramps (' + rampsAssessed + ' of ' + curbRamps.length + ' assessed)</h3>';
+    if (rampsAssessed) {
+      html += barRow("Yes", rampsYes, rampsAssessed, "#2ca25f");
+      html += barRow("No", rampsNo, rampsAssessed, "#d73027");
+    } else {
+      html += '<p style="color:var(--ink-soft);font-size:13px;">No curb ramp assessments yet.</p>';
+    }
+    html += '</div>';
+
     // Priority fixes list
     html += '<div class="chartSection"><h3>Priority Fixes (' + priorityList.length + ')</h3>';
     if (priorityList.length) {
@@ -1622,7 +2204,11 @@
       html += '<table style="width:100%;min-width:520px;font-size:13px;border-collapse:collapse;table-layout:fixed;">';
       html += '<tr style="text-align:left;border-bottom:1px solid var(--line);"><th style="padding:8px;width:52px;"></th><th style="padding:8px;">Address</th><th style="padding:8px;">Parcel</th><th style="padding:8px;">Street</th><th style="padding:8px;">Condition</th></tr>';
       priorityList.forEach(function (r) {
-        html += '<tr style="border-bottom:1px solid var(--line);"><td style="padding:8px 4px;"><button type="button" class="gotoBtn" data-grid="' + escapeHtml(r.parcel) + '" style="padding:6px 14px;font-size:12px;font-weight:600;border:1px solid var(--line);border-radius:999px;background:#fff;cursor:pointer;white-space:nowrap;">Go</button></td><td style="padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + escapeHtml(r.address) + '">' + escapeHtml(r.address) + '</td><td style="padding:8px;font-family:monospace;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + escapeHtml(r.parcel) + '">' + escapeHtml(r.parcel) + '</td><td style="padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + escapeHtml(r.street) + '">' + escapeHtml(r.street) + '</td><td style="padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + conditionDot(r.condition, "segDot") + CONDITION_LABELS[r.condition] + '</td></tr>';
+        var condCell = (r.kind === "ramp")
+          ? rampRowStatus(r)
+          : conditionDot(r.condition, "segDot") + CONDITION_LABELS[r.condition];
+        var gotoAttr = (r.kind === "ramp") ? ' data-ramp="' + r.rampId + '"' : "";
+        html += '<tr style="border-bottom:1px solid var(--line);"><td style="padding:8px 4px;"><button type="button" class="gotoBtn" data-grid="' + escapeHtml(r.parcel) + '"' + gotoAttr + ' style="padding:6px 14px;font-size:12px;font-weight:600;border:1px solid var(--line);border-radius:999px;background:#fff;cursor:pointer;white-space:nowrap;">Go</button></td><td style="padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + escapeHtml(r.address) + '">' + escapeHtml(r.address) + '</td><td style="padding:8px;font-family:monospace;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + escapeHtml(r.parcel) + '">' + escapeHtml(r.parcel) + '</td><td style="padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + escapeHtml(r.street) + '">' + escapeHtml(r.street) + '</td><td style="padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + condCell + '</td></tr>';
       });
       html += '</table></div>';
     } else {
@@ -1633,11 +2219,17 @@
     body.innerHTML = html;
 
     // Wire up the Go buttons: close analytics, select the parcel (zooms to it).
+    // A ramp row's Go opens that ramp's form directly.
     body.querySelectorAll(".gotoBtn").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var grid = btn.getAttribute("data-grid");
+        var rampId = btn.getAttribute("data-ramp");
         document.getElementById("analyticsPanel").classList.add("hidden");
-        if (grid) guardUnsavedChanges(function () { selectParcel(grid); });
+        if (rampId) {
+          guardUnsavedChanges(function () { selectRamp(parseInt(rampId, 10)); });
+        } else {
+          var grid = btn.getAttribute("data-grid");
+          if (grid) guardUnsavedChanges(function () { selectParcel(grid); });
+        }
       });
     });
   }
