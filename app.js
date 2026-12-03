@@ -134,7 +134,7 @@
 
   // Bump this (and the ?v= on the script tags in index.html) on every
   // app.js change so browsers fetch the new file instead of a cached one.
-  var APP_VERSION = 131;
+  var APP_VERSION = 137;
   var versionEl = document.getElementById("appVersion");
   if (versionEl) versionEl.textContent = "v" + APP_VERSION;
 
@@ -614,9 +614,12 @@
 
   // Toggle the "more below" indicator on the sticky form actions: show the
   // shadow/gradient while there's unscrolled content below, hide at the end.
+  // Also mark when the panel has scrolled, so the sticky header bar gets
+  // its drop shadow while content passes beneath it.
   function updateScrollFade() {
     var hasMore = panel.scrollHeight - panel.scrollTop - panel.clientHeight > 12;
     panel.classList.toggle("hasMoreBelow", hasMore);
+    panel.classList.toggle("hasScrolled", panel.scrollTop > 0);
   }
   panel.addEventListener("scroll", updateScrollFade, { passive: true });
   // Re-check after the form renders or the panel resizes.
@@ -660,6 +663,30 @@
       pendingClearId = null; // stay on the form, keep the assessment
       pendingClearKind = "segment";
     });
+  });
+
+  // Delete-photo confirmation dialog buttons. Deletion runs through the
+  // edit session (password popup if not logged in) and executes right
+  // away — it does not wait for the form's Save button.
+  document.getElementById("photoDeleteConfirmBtn").addEventListener("click", function () {
+    var d = pendingPhotoDelete;
+    hidePhotoDeleteDialog();
+    if (!d) return;
+    requireEditSession("delete this photo", function () {
+      deletePhotos(d.kind, [d.record]).then(function (ok) {
+        if (ok) {
+          setPhotosFor(d.kind, d.id, photosFor(d.kind, d.id).filter(function (r) { return r.storage_path !== d.record.storage_path; }));
+          renderPhotoGrid();
+          setStatus("Photo deleted.", "ok");
+        } else {
+          setStatus("Could not delete the photo — check your connection and try again.", "err");
+        }
+      });
+    });
+  });
+  ["photoDeleteCancelBtn", "photoDeleteCloseBtn"].forEach(function (btnId) {
+    var b = document.getElementById(btnId);
+    if (b) b.addEventListener("click", hidePhotoDeleteDialog);
   });
 
   // Swipe down to dismiss the panel on touch devices. Only triggers when the
@@ -716,6 +743,24 @@
   var segmentById = {}; // segment id -> feature
   var segAssessments = {}; // segment id -> {condition, surface, issues, priority_fix, notes, assessed_at, source}
   var supabaseSaving = false;
+  // Photos on assessments (v132 sidewalks, v133 ramps too). One Storage
+  // bucket "sidewalk-photos"; one photo table per survey kind. The caps
+  // are the free-tier budget: at ~200 KB a full photo, 1 GB of storage
+  // holds ~5,000 photos, and 5 GB of monthly egress is ~25,000
+  // full-photo views — the app only ever downloads thumbnails in lists,
+  // full images load when tapped.
+  var PHOTO_BUCKET = "sidewalk-photos";
+  var PHOTO_MAX = 4; // per segment or ramp
+  var PHOTO_FULL_MAX = 1200; // px, longest side of the stored full image
+  var PHOTO_THUMB_MAX = 400; // px, longest side of the list thumbnail
+  var photosAvailable = false; // true once the segment photos table answers
+  var rampPhotosAvailable = false; // true once the ramp photos table answers
+  var photosBySegment = {}; // segment id -> [{storage_path, thumb_path, uploaded_at}]
+  var photosByRamp = {}; // ramp id -> [{storage_path, thumb_path, uploaded_at}]
+  var pendingPhotos = []; // newly picked, resized, not yet uploaded: {fullBlob, thumbBlob, previewUrl}
+  var pendingPhotoDelete = null; // {kind, id, record} awaiting confirm in the delete dialog
+  var lightboxPhotos = []; // [{src, uploadedAt}] for the open form, in row order
+  var lightboxIndex = 0; // position in lightboxPhotos
   var segmentsLoaded = false;
   // Parcels are always displayed and always selectable. The Sidewalks
   // layer (colored segment lines) is toggleable from the Settings pop-out
@@ -1101,6 +1146,14 @@
     return [[minX, minY], [maxX, maxY]];
   }
 
+  // Mobile sticky header title (the address). The content h2 is hidden
+  // on mobile, so the header bar carries the title there; on desktop
+  // this element is hidden and the h2 shows instead.
+  function setPanelHeaderTitle(text) {
+    var t = document.getElementById("panelHeaderTitle");
+    if (t) t.textContent = text || "";
+  }
+
   // Parcel panel: parcel details plus the list of its sidewalk segments.
   // Tapping a segment opens that segment's assessment form.
   function selectParcel(grid) {
@@ -1119,6 +1172,7 @@
     }
     if (!feature) return;
     var props = feature.properties;
+    setPanelHeaderTitle(props.address || "No address on file");
     var segs = segmentsByParcel[grid] || [];
     var listHtml = segs.length ? segs.map(function (s) {
       var sa = segAssessments[s.properties.id];
@@ -1184,6 +1238,7 @@
       if (parcels[i].properties.parcelgrid === grid) { parcelProps = parcels[i].properties; break; }
     }
     var a = segAssessments[id] || {};
+    setPanelHeaderTitle((parcelProps && parcelProps.address) || "No address on file");
     // Back button goes in the header next to Hide
     var panelHeader = document.getElementById("panelHeader");
     var oldBack = document.getElementById("backBtn");
@@ -1193,7 +1248,8 @@
     backBtnEl.className = "btn secondary";
     backBtnEl.id = "backBtn";
     backBtnEl.innerHTML = "\u2190 <span class=\"backFull\">All sidewalks on parcel</span><span class=\"backShort\">Parcel</span>";
-    panelHeader.insertBefore(backBtnEl, panelHeader.firstChild);
+    // After the title, before Hide — title left, buttons right on mobile.
+    panelHeader.insertBefore(backBtnEl, document.getElementById("panelToggle"));
     backBtnEl.addEventListener("click", function () {
       guardUnsavedChanges(function () { selectParcel(grid); });
     });
@@ -1218,6 +1274,10 @@
       '<span class="checkBox"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 8.5l3.2 3.2L13 5" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>' +
       'Priority Fix</button>' +
       "</div>" +
+      (photosAvailable ?
+        '<label>Photos</label>' +
+        '<div id="photoGrid" class="photoGrid"></div>' +
+        '<input type="file" id="photoInput" accept="image/*" capture="environment" multiple hidden>' : "") +
       '<label for="notesInput" id="notesLabel">Notes</label>' +
       '<textarea id="notesInput" placeholder="sidewalk notes ..."></textarea>' +
       '<button class="btn danger-outline clearFlowBtn" id="clearBtnFlow" type="button">Clear Assessment</button>' +
@@ -1238,6 +1298,13 @@
     updateSaveState();
     updateNotesLabel();
     captureFormBaseline(a);
+    // Photos: fresh staging for this segment; render saved + pending.
+    pendingPhotos = [];
+    if (photosAvailable) {
+      renderPhotoGrid();
+      var photoInput = document.getElementById("photoInput");
+      if (photoInput) photoInput.addEventListener("change", onPhotoPicked);
+    }
     updateScrollFade();
     document.querySelectorAll(".condBox").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -1315,6 +1382,7 @@
       if (parcels[i].properties.parcelgrid === grid) { parcelProps = parcels[i].properties; break; }
     }
     var a = rampAssessments[id] || {};
+    setPanelHeaderTitle((parcelProps && parcelProps.address) || "No address on file");
     // Back button goes in the header next to Hide
     var panelHeader = document.getElementById("panelHeader");
     var oldBack = document.getElementById("backBtn");
@@ -1323,8 +1391,9 @@
     backBtnEl.type = "button";
     backBtnEl.className = "btn secondary";
     backBtnEl.id = "backBtn";
-    backBtnEl.innerHTML = "\u2190 <span class=\"backFull\">Back to parcel</span><span class=\"backShort\">Back to parcel</span>";
-    panelHeader.insertBefore(backBtnEl, panelHeader.firstChild);
+    backBtnEl.innerHTML = "\u2190 <span class=\"backFull\">Back to parcel</span><span class=\"backShort\">Parcel</span>";
+    // After the title, before Hide — title left, buttons right on mobile.
+    panelHeader.insertBefore(backBtnEl, document.getElementById("panelToggle"));
     backBtnEl.addEventListener("click", function () {
       guardUnsavedChanges(function () { selectParcel(grid); });
     });
@@ -1343,6 +1412,10 @@
       '<span class="checkBox"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 8.5l3.2 3.2L13 5" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>' +
       'Priority Fix</button>' +
       "</div>" +
+      (rampPhotosAvailable ?
+        '<label>Photos</label>' +
+        '<div id="photoGrid" class="photoGrid"></div>' +
+        '<input type="file" id="photoInput" accept="image/*" capture="environment" multiple hidden>' : "") +
       '<label for="notesInput" id="notesLabel">Notes</label>' +
       '<textarea id="notesInput" placeholder="curb ramp notes ..."></textarea>' +
       '<button class="btn danger-outline clearFlowBtn" id="clearBtnFlow" type="button">Clear Assessment</button>' +
@@ -1359,6 +1432,13 @@
     updateRampSaveState();
     updateNotesLabel();
     captureRampBaseline(a);
+    // Photos: fresh staging for this ramp; render saved + pending.
+    pendingPhotos = [];
+    if (rampPhotosAvailable) {
+      renderPhotoGrid();
+      var photoInput = document.getElementById("photoInput");
+      if (photoInput) photoInput.addEventListener("change", onPhotoPicked);
+    }
     updateScrollFade();
     document.querySelectorAll(".ynBtn").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -1477,6 +1557,9 @@
     var sb = document.getElementById("saveBtn");
     if (sb) sb.disabled = true;
     updateNotesLabel();
+    pendingPhotos.forEach(function (p) { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+    pendingPhotos = [];
+    renderPhotoGrid();
   }
 
   // Same reset for the ramp form (Yes/No buttons, no Surface boxes
@@ -1491,6 +1574,9 @@
     var sb = document.getElementById("saveBtn");
     if (sb) sb.disabled = true;
     updateNotesLabel();
+    pendingPhotos.forEach(function (p) { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+    pendingPhotos = [];
+    renderPhotoGrid();
   }
 
   // Read the current form values as a comparable object. The ramp form
@@ -1507,7 +1593,11 @@
       surface: isRamp ? [] : selectedValues("surface").slice().sort(),
       issues: isRamp ? [] : selectedValues("issue").slice().sort(),
       priority: priEl ? priEl.classList.contains("checked") : false,
-      notes: notesEl ? notesEl.value.trim() : ""
+      notes: notesEl ? notesEl.value.trim() : "",
+      // New photo picks count as unsaved changes, so the guard prompts
+      // before they are dropped. Deleting a saved photo happens right
+      // away (its own confirm), so it is not a form change.
+      photos: pendingPhotos.length
     };
   }
 
@@ -1520,7 +1610,8 @@
       surface: (a.surface || []).slice().sort(),
       issues: (a.issues || []).slice().sort(),
       priority: !!a.priority_fix,
-      notes: (a.notes || "").trim()
+      notes: (a.notes || "").trim(),
+      photos: 0
     };
   }
 
@@ -1535,7 +1626,8 @@
       surface: [],
       issues: [],
       priority: !!a.priority_fix,
-      notes: (a.notes || "").trim()
+      notes: (a.notes || "").trim(),
+      photos: 0
     };
   }
 
@@ -1544,6 +1636,7 @@
       x.pass === y.pass &&
       x.priority === y.priority &&
       x.notes === y.notes &&
+      x.photos === y.photos &&
       JSON.stringify(x.surface) === JSON.stringify(y.surface) &&
       JSON.stringify(x.issues) === JSON.stringify(y.issues);
   }
@@ -1555,9 +1648,290 @@
     return !statesEqual(getFormState(), formBaseline);
   }
 
+  // ---- Assessment photos (v132 sidewalks, v133 ramps too) ----
+
+  function photoPublicUrl(path) {
+    return BASE + "/storage/v1/object/public/" + PHOTO_BUCKET + "/" + path;
+  }
+
+  // One photo table per survey kind; both share the one bucket.
+  function photoTable(kind) { return kind === "ramp" ? "curb_ramp_assessment_photos" : "segment_assessment_photos"; }
+  function photoIdKey(kind) { return kind === "ramp" ? "ramp_id" : "segment_id"; }
+  function photosFor(kind, id) { return kind === "ramp" ? (photosByRamp[id] || []) : (photosBySegment[id] || []); }
+  function setPhotosFor(kind, id, list) { if (kind === "ramp") photosByRamp[id] = list; else photosBySegment[id] = list; }
+  function photosReady(kind) { return kind === "ramp" ? rampPhotosAvailable : photosAvailable; }
+  // The form on screen: a ramp when one is selected, else the segment.
+  function photoTarget() {
+    if (selectedRampId != null) return { kind: "ramp", id: selectedRampId };
+    return { kind: "segment", id: selectedSegmentId };
+  }
+
+  // The empty photo tile: a faint photo icon (mountains + sun) with a
+  // plus badge at its lower-right corner.
+  var PHOTO_ADD_SVG = '<svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="#b8bec6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="15.5" height="14" rx="2"/><circle cx="8" cy="9" r="1.6" fill="#b8bec6" stroke="none"/><path d="M3.5 16.5l4-4 3.5 3.5 2.5-2.5 4 4"/><path d="M19 15.5v5M16.5 18h5" stroke="#9aa1a9"/></svg>';
+
+  // Downscale an image file to a JPEG Blob no larger than maxDim on its
+  // longest side. Drawing to canvas also strips EXIF (including the
+  // phone's GPS location) and shrinks a 2–5 MB phone photo to ~200 KB
+  // (full) or ~40 KB (thumb) — the resize is what keeps the free tier.
+  function resizeImage(file, maxDim, quality) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error("read")); };
+      reader.onload = function () {
+        var img = new Image();
+        img.onerror = function () { reject(new Error("decode")); };
+        img.onload = function () {
+          var scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          var w = Math.max(1, Math.round(img.width * scale));
+          var h = Math.max(1, Math.round(img.height * scale));
+          var c = document.createElement("canvas");
+          c.width = w; c.height = h;
+          c.getContext("2d").drawImage(img, 0, 0, w, h);
+          c.toBlob(function (b) {
+            if (b) resolve(b); else reject(new Error("encode"));
+          }, "image/jpeg", quality);
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Upload one resized photo (full + thumb) and return its record.
+  // Paths are scoped by survey kind + id with a random uuid, so two
+  // photos never collide. Long cache headers: repeat views come from
+  // the CDN cache, not from egress.
+  function uploadPhoto(kind, id, p) {
+    var uid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ("p" + Date.now() + Math.floor(Math.random() * 1e6));
+    var prefix = (kind === "ramp" ? "ramp-" : "segment-") + id + "/";
+    var fullPath = prefix + uid + ".jpg";
+    var thumbPath = prefix + uid + "-thumb.jpg";
+    var fullDone = false;
+    return authClient.storage.from(PHOTO_BUCKET).upload(fullPath, p.fullBlob, { contentType: "image/jpeg", cacheControl: "31536000", upsert: false })
+      .then(function (res) {
+        if (res.error) throw res.error;
+        fullDone = true;
+        return authClient.storage.from(PHOTO_BUCKET).upload(thumbPath, p.thumbBlob, { contentType: "image/jpeg", cacheControl: "31536000", upsert: false });
+      })
+      .then(function (res) {
+        if (res.error) throw res.error;
+        return { storage_path: fullPath, thumb_path: thumbPath, uploaded_at: new Date().toISOString() };
+      })
+      .catch(function (err) {
+        if (fullDone) authClient.storage.from(PHOTO_BUCKET).remove([fullPath]);
+        throw err;
+      });
+  }
+
+  function insertPhotoRows(kind, id, records) {
+    if (!records.length) return Promise.resolve();
+    var body = records.map(function (r) {
+      var row = { storage_path: r.storage_path, thumb_path: r.thumb_path, uploaded_at: r.uploaded_at };
+      row[photoIdKey(kind)] = id;
+      return row;
+    });
+    return fetch(BASE + "/rest/v1/" + photoTable(kind), {
+      method: "POST",
+      headers: apiHeaders(),
+      body: JSON.stringify(body)
+    }).then(function (res) { if (!res.ok) throw new Error("HTTP " + res.status); });
+  }
+
+  // Delete saved photos: Storage objects first, then their rows.
+  // Resolves true when both steps succeeded, false otherwise — the
+  // caller reports the failure instead of pretending the photo is gone.
+  // In the Clear flow the result is ignored (best-effort there).
+  function deletePhotos(kind, records) {
+    if (!records.length) return Promise.resolve(true);
+    var paths = [];
+    records.forEach(function (r) { paths.push(r.storage_path, r.thumb_path); });
+    return authClient.storage.from(PHOTO_BUCKET).remove(paths)
+      .then(function (res) {
+        if (res.error) throw res.error;
+        var deletions = records.map(function (r) {
+          return fetch(BASE + "/rest/v1/" + photoTable(kind) + "?storage_path=eq." + encodeURIComponent(r.storage_path), {
+            method: "DELETE",
+            headers: apiHeaders()
+          }).then(function (res2) { if (!res2.ok) throw new Error("HTTP " + res2.status); });
+        });
+        return Promise.all(deletions);
+      })
+      .then(function () { return true; })
+      .catch(function () { return false; });
+  }
+
+  // Upload pending photos and insert their rows. Resolves when the
+  // photos are safe in Supabase (or immediately when there is nothing
+  // to sync). Rejects on upload/insert failure — the caller aborts the
+  // save and keeps the form open.
+  function syncPhotos(kind, id) {
+    if (!photosReady(kind) || !pendingPhotos.length) return Promise.resolve();
+    var toUpload = pendingPhotos.slice();
+    return Promise.all(toUpload.map(function (p) { return uploadPhoto(kind, id, p); }))
+      .then(function (records) { return insertPhotoRows(kind, id, records).then(function () { return records; }); })
+      .then(function (records) {
+        setPhotosFor(kind, id, photosFor(kind, id).concat(records));
+        toUpload.forEach(function (p) { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+        pendingPhotos = [];
+      });
+  }
+
+  // Thumbnails for the open form in one horizontal row: saved photos
+  // (Storage thumbs, tap to view full) plus newly picked previews, then
+  // the empty photo tile while fewer than PHOTO_MAX are present.
+  // Each photo has an × (upper right) to delete it.
+  function renderPhotoGrid() {
+    var grid = document.getElementById("photoGrid");
+    if (!grid) return;
+    var t = photoTarget();
+    var saved = photosFor(t.kind, t.id);
+    var total = saved.length + pendingPhotos.length;
+    var html = "";
+    saved.forEach(function (r, i) {
+      html += '<div class="photoThumb"><img src="' + escapeHtml(photoPublicUrl(r.thumb_path)) + '" alt="Photo" data-idx="' + i + '">' +
+        '<button type="button" class="photoRemove" data-saved="' + escapeHtml(r.storage_path) + '" aria-label="Delete photo">&times;</button></div>';
+    });
+    pendingPhotos.forEach(function (p, i) {
+      html += '<div class="photoThumb"><img src="' + escapeHtml(p.previewUrl) + '" alt="New photo" data-idx="' + (saved.length + i) + '">' +
+        '<button type="button" class="photoRemove" data-pending="' + i + '" aria-label="Remove photo">&times;</button></div>';
+    });
+    if (total < PHOTO_MAX) {
+      html += '<button type="button" class="photoAdd" id="addPhotoBtn" aria-label="Add photos">' + PHOTO_ADD_SVG + "</button>";
+    }
+    grid.innerHTML = html;
+    var addBtn = document.getElementById("addPhotoBtn");
+    if (addBtn) addBtn.addEventListener("click", function () { document.getElementById("photoInput").click(); });
+    // Every thumbnail opens in the lightbox — including a photo picked
+    // moments ago that has not been saved yet (its preview URL is the
+    // full resized image, so it views exactly as it will after upload).
+    grid.querySelectorAll("img[data-idx]").forEach(function (img) {
+      img.addEventListener("click", function () { openLightbox(Number(img.getAttribute("data-idx"))); });
+    });
+    grid.querySelectorAll(".photoRemove").forEach(function (btn) {
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var sp = btn.getAttribute("data-saved");
+        var pi = btn.getAttribute("data-pending");
+        if (sp) {
+          // Saved photo: confirm in the styled dialog, then delete
+          // right away — deletion is independent of the Save button.
+          var rec = saved.find(function (r) { return r.storage_path === sp; });
+          if (rec) showPhotoDeleteDialog(t.kind, t.id, rec);
+        } else if (pi !== null) {
+          // Not uploaded yet: just drop the pending pick, no confirm.
+          var removed = pendingPhotos.splice(Number(pi), 1)[0];
+          if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+          renderPhotoGrid();
+        }
+      });
+    });
+  }
+
+  // Pick photos: resize each to a full image + thumbnail, keep them
+  // pending until Save. Enforces the per-segment / per-ramp cap.
+  function onPhotoPicked(ev) {
+    var files = Array.prototype.slice.call(ev.target.files || []);
+    ev.target.value = "";
+    var t = photoTarget();
+    var current = photosFor(t.kind, t.id).length + pendingPhotos.length;
+    var room = PHOTO_MAX - current;
+    if (room <= 0) { setStatus("Up to " + PHOTO_MAX + " photos.", "warn"); return; }
+    files = files.slice(0, room);
+    var jobs = files.map(function (f) {
+      return Promise.all([resizeImage(f, PHOTO_FULL_MAX, 0.82), resizeImage(f, PHOTO_THUMB_MAX, 0.78)])
+        .then(function (blobs) {
+          return { fullBlob: blobs[0], thumbBlob: blobs[1], previewUrl: URL.createObjectURL(blobs[0]) };
+        });
+    });
+    Promise.all(jobs).then(function (picked) {
+      pendingPhotos = pendingPhotos.concat(picked);
+      renderPhotoGrid();
+    }).catch(function () {
+      setStatus("Could not read that photo — try another image.", "err");
+    });
+  }
+
+  // Delete-photo confirmation (styled dialog, not the native popup).
+  function showPhotoDeleteDialog(kind, id, record) {
+    pendingPhotoDelete = { kind: kind, id: id, record: record };
+    document.getElementById("photoDeleteDialog").hidden = false;
+  }
+  function hidePhotoDeleteDialog() {
+    document.getElementById("photoDeleteDialog").hidden = true;
+    pendingPhotoDelete = null;
+  }
+
+  // "Uploaded: 12/03/2026 10:24 AM" — local time, no seconds.
+  function formatUploadedAt(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    var mm = String(d.getMonth() + 1).padStart(2, "0");
+    var dd = String(d.getDate()).padStart(2, "0");
+    var yyyy = d.getFullYear();
+    var h = d.getHours();
+    var ampm = h >= 12 ? "PM" : "AM";
+    var h12 = h % 12 || 12;
+    var min = String(d.getMinutes()).padStart(2, "0");
+    return "Uploaded: " + mm + "/" + dd + "/" + yyyy + " " + h12 + ":" + min + " " + ampm;
+  }
+
+  // The photos in the open form, in row order: saved first (full-size
+  // URL + upload time), then pending picks (preview URL, not uploaded).
+  function currentPhotoList() {
+    var t = photoTarget();
+    var list = photosFor(t.kind, t.id).map(function (r) {
+      return { src: photoPublicUrl(r.storage_path), uploadedAt: r.uploaded_at };
+    });
+    pendingPhotos.forEach(function (p) {
+      list.push({ src: p.previewUrl, uploadedAt: null });
+    });
+    return list;
+  }
+
+  function openLightbox(index) {
+    lightboxPhotos = currentPhotoList();
+    if (!lightboxPhotos.length) return;
+    lightboxIndex = Math.max(0, Math.min(index, lightboxPhotos.length - 1));
+    showLightboxPhoto();
+    document.getElementById("photoLightbox").hidden = false;
+  }
+
+  function showLightboxPhoto() {
+    var item = lightboxPhotos[lightboxIndex];
+    if (!item) return;
+    document.getElementById("photoLightboxImg").src = item.src;
+    var cap = document.getElementById("photoLightboxCaption");
+    cap.textContent = item.uploadedAt ? formatUploadedAt(item.uploadedAt) : "Not uploaded yet";
+    var multi = lightboxPhotos.length > 1;
+    var prev = document.getElementById("photoLightboxPrev");
+    var next = document.getElementById("photoLightboxNext");
+    prev.style.display = multi ? "" : "none";
+    next.style.display = multi ? "" : "none";
+    prev.classList.toggle("disabled", lightboxIndex <= 0);
+    next.classList.toggle("disabled", lightboxIndex >= lightboxPhotos.length - 1);
+  }
+
+  function stepLightbox(dir) {
+    var n = lightboxIndex + dir;
+    if (n < 0 || n >= lightboxPhotos.length) return;
+    lightboxIndex = n;
+    showLightboxPhoto();
+  }
+
+  function closeLightbox() {
+    var lb = document.getElementById("photoLightbox");
+    lb.hidden = true;
+    document.getElementById("photoLightboxImg").src = "";
+    lightboxPhotos = [];
+    lightboxIndex = 0;
+  }
+
   function saveAssessment(segmentId, condition, surface, issues, priorityFix, notes) {
     if (condition === null || condition === undefined) {
       // Clearing: delete from Supabase if saving is on, else drop local copy.
+      // The segment's photos go too (Storage objects + rows); their
+      // deletion is best-effort and never blocks the clear.
       if (supabaseSaving) {
         fetch(BASE + "/rest/v1/segment_assessments?segment_id=eq." + encodeURIComponent(segmentId), {
           method: "DELETE",
@@ -1566,6 +1940,11 @@
           if (!res.ok) throw new Error("HTTP " + res.status);
           delete segAssessments[segmentId];
           saveLocalAssessments();
+          var saved = photosBySegment[segmentId] || [];
+          delete photosBySegment[segmentId];
+          if (saved.length) deletePhotos("segment", saved);
+          pendingPhotos.forEach(function (p) { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+          pendingPhotos = [];
           renderLayer();
           resetForm();
           captureFormBaseline({});
@@ -1576,6 +1955,9 @@
       } else {
         delete segAssessments[segmentId];
         saveLocalAssessments();
+        delete photosBySegment[segmentId];
+        pendingPhotos.forEach(function (p) { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+        pendingPhotos = [];
         renderLayer();
         resetForm();
         captureFormBaseline({});
@@ -1583,6 +1965,26 @@
       }
       return;
     }
+    // Photos upload first: the photos are the irreplaceable part, and
+    // they link to the segment (not to the assessment row), so a failed
+    // assessment save still leaves them in Supabase. A failed upload
+    // aborts the save and keeps the form open, photos intact, so the
+    // user can retry — offline, Save fails here with a clear message
+    // instead of silently dropping the photos.
+    if (photosAvailable && pendingPhotos.length) {
+      setStatus("Uploading photos…", "");
+      syncPhotos("segment", segmentId).then(function () {
+        saveAssessmentRecord(segmentId, condition, surface, issues, priorityFix, notes);
+      }).catch(function () {
+        setStatus("Photo upload failed — check your connection and try Save again. Nothing was saved.", "err");
+      });
+      return;
+    }
+    saveAssessmentRecord(segmentId, condition, surface, issues, priorityFix, notes);
+  }
+
+  // The assessment write itself, after any photos are synced.
+  function saveAssessmentRecord(segmentId, condition, surface, issues, priorityFix, notes) {
     var record = {
       segment_id: segmentId,
       condition: condition,
@@ -1648,6 +2050,8 @@
   function saveRampAssessment(rampId, pass, priorityFix, notes) {
     if (pass === null || pass === undefined) {
       // Clearing: delete from Supabase if saving is on, else drop local copy.
+      // The ramp's photos go too (Storage objects + rows); their deletion
+      // is best-effort and never blocks the clear.
       if (rampSaving) {
         fetch(BASE + "/rest/v1/curb_ramp_assessments?ramp_id=eq." + encodeURIComponent(rampId), {
           method: "DELETE",
@@ -1656,6 +2060,11 @@
           if (!res.ok) throw new Error("HTTP " + res.status);
           delete rampAssessments[rampId];
           saveLocalRampAssessments();
+          var saved = photosByRamp[rampId] || [];
+          delete photosByRamp[rampId];
+          if (saved.length) deletePhotos("ramp", saved);
+          pendingPhotos.forEach(function (p) { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+          pendingPhotos = [];
           renderLayer();
           resetRampForm();
           captureRampBaseline({});
@@ -1666,6 +2075,9 @@
       } else {
         delete rampAssessments[rampId];
         saveLocalRampAssessments();
+        delete photosByRamp[rampId];
+        pendingPhotos.forEach(function (p) { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+        pendingPhotos = [];
         renderLayer();
         resetRampForm();
         captureRampBaseline({});
@@ -1673,6 +2085,22 @@
       }
       return;
     }
+    // Photos upload first (same rule as sidewalks: they link to the ramp,
+    // not to the assessment row). A failed upload aborts the save.
+    if (rampPhotosAvailable && pendingPhotos.length) {
+      setStatus("Uploading photos…", "");
+      syncPhotos("ramp", rampId).then(function () {
+        saveRampAssessmentRecord(rampId, pass, priorityFix, notes);
+      }).catch(function () {
+        setStatus("Photo upload failed — check your connection and try Save again. Nothing was saved.", "err");
+      });
+      return;
+    }
+    saveRampAssessmentRecord(rampId, pass, priorityFix, notes);
+  }
+
+  // The ramp assessment write itself, after any photos are synced.
+  function saveRampAssessmentRecord(rampId, pass, priorityFix, notes) {
     var record = {
       ramp_id: rampId,
       pass: !!pass,
@@ -2019,6 +2447,49 @@
         });
     })
     .then(function () {
+      // Assessment photos. Missing table (SQL not run yet) just hides
+      // the photo UI; assessments still save without photos.
+      return fetchAll("/rest/v1/segment_assessment_photos?select=segment_id,storage_path,thumb_path,uploaded_at&order=segment_id")
+        .then(function (prows) {
+          photosAvailable = true;
+          prows.forEach(function (r) {
+            (photosBySegment[r.segment_id] = photosBySegment[r.segment_id] || []).push({
+              storage_path: r.storage_path,
+              thumb_path: r.thumb_path,
+              uploaded_at: r.uploaded_at
+            });
+          });
+        })
+        .catch(function () {
+          photosAvailable = false;
+          showBanner(
+            "Photos are not set up yet: the <code>segment_assessment_photos</code> table was not found. " +
+            "Assessments will save without photos until you run <code>sql/segment-assessment-photos.sql</code> (see README)."
+          );
+        });
+    })
+    .then(function () {
+      // Ramp assessment photos. Same pattern as the segment photos.
+      return fetchAll("/rest/v1/curb_ramp_assessment_photos?select=ramp_id,storage_path,thumb_path,uploaded_at&order=ramp_id")
+        .then(function (prows) {
+          rampPhotosAvailable = true;
+          prows.forEach(function (r) {
+            (photosByRamp[r.ramp_id] = photosByRamp[r.ramp_id] || []).push({
+              storage_path: r.storage_path,
+              thumb_path: r.thumb_path,
+              uploaded_at: r.uploaded_at
+            });
+          });
+        })
+        .catch(function () {
+          rampPhotosAvailable = false;
+          showBanner(
+            "Ramp photos are not set up yet: the <code>curb_ramp_assessment_photos</code> table was not found. " +
+            "Ramp assessments will save without photos until you run <code>sql/curb-ramp-assessment-photos.sql</code> (see README)."
+          );
+        });
+    })
+    .then(function () {
       // Merge in any assessments saved locally in this browser.
       var local = loadLocalAssessments();
       Object.keys(local).forEach(function (id) {
@@ -2057,6 +2528,36 @@
   });
   document.getElementById("analyticsClose").addEventListener("click", function () {
     document.getElementById("analyticsPanel").classList.add("hidden");
+  });
+  // Photo lightbox: tap the dark area or the × to close.
+  document.getElementById("photoLightboxClose").addEventListener("click", closeLightbox);
+  document.getElementById("photoLightbox").addEventListener("click", function (ev) {
+    if (ev.target.id === "photoLightbox") closeLightbox();
+  });
+  // Arrows page through the photos in the open form.
+  document.getElementById("photoLightboxPrev").addEventListener("click", function (ev) { ev.stopPropagation(); stepLightbox(-1); });
+  document.getElementById("photoLightboxNext").addEventListener("click", function (ev) { ev.stopPropagation(); stepLightbox(1); });
+  // Swipe left/right to page through photos.
+  (function () {
+    var lb = document.getElementById("photoLightbox");
+    var startX = null;
+    lb.addEventListener("touchstart", function (e) {
+      if (e.touches.length === 1) startX = e.touches[0].clientX;
+    }, { passive: true });
+    lb.addEventListener("touchend", function (e) {
+      if (startX === null) return;
+      var dx = e.changedTouches[0].clientX - startX;
+      startX = null;
+      if (Math.abs(dx) > 50) stepLightbox(dx < 0 ? 1 : -1);
+    }, { passive: true });
+  })();
+  // Arrow keys page, Escape closes (desktop).
+  document.addEventListener("keydown", function (ev) {
+    var lb = document.getElementById("photoLightbox");
+    if (lb.hidden) return;
+    if (ev.key === "ArrowLeft") stepLightbox(-1);
+    else if (ev.key === "ArrowRight") stepLightbox(1);
+    else if (ev.key === "Escape") closeLightbox();
   });
 
   function renderAnalytics() {

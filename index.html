@@ -48,6 +48,9 @@
   #panelHeader { display: flex; gap: 8px; margin: 0 0 12px; align-items: stretch; }
   #panelHeader .btn { margin: 0; padding: 8px 12px; font-size: 13px; white-space: nowrap; }
   #backBtn { flex: 1; }
+  /* Mobile sticky header title (the address). Hidden on desktop, where
+     the content h2 carries the title instead. */
+  #panelHeaderTitle { display: none; }
   #backBtn .backShort { display: none; }
   @media (max-width: 760px) {
     #backBtn .backFull { display: none; }
@@ -102,6 +105,25 @@
      filled selection carries color, and the unpicked button goes back
      to the neutral border. */
   .ynRow:has(.ynBtn.selected) .ynBtn:not(.selected) { border-color: var(--line); }
+  /* Assessment photos (v133): one horizontal row of tiles below
+     Priority Fix. Tiles are 68px so four fit the 340px panel; the row
+     scrolls horizontally on narrower screens. */
+  .photoGrid { display: flex; flex-wrap: nowrap; gap: 8px; margin: 4px 0 8px; overflow-x: auto; padding-bottom: 2px; }
+  .photoThumb { position: relative; width: 68px; height: 68px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); flex: none; }
+  .photoThumb img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: pointer; }
+  .photoRemove { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; border: 0; background: rgba(0,0,0,0.6); color: #fff; font-size: 14px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; }
+  /* The empty photo tile: faint photo icon + plus, dashed border. */
+  .photoAdd { width: 68px; height: 68px; flex: none; border-radius: 10px; border: 1.5px dashed #d1d5db; background: #f9fafb; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; }
+  .photoAdd:hover { border-color: #9ca3af; background: #f3f4f6; }
+  #photoLightbox { position: fixed; inset: 0; z-index: 3000; background: rgba(0,0,0,0.85); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  #photoLightbox[hidden] { display: none; }
+  #photoLightbox img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+  #photoLightboxClose { position: absolute; top: 12px; right: 16px; border: 0; background: none; color: #fff; font-size: 32px; line-height: 1; cursor: pointer; padding: 8px; }
+  #photoLightboxPrev, #photoLightboxNext { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border-radius: 50%; border: 0; background: rgba(0,0,0,0.55); color: #fff; font-size: 28px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0 0 2px; }
+  #photoLightboxPrev { left: 12px; }
+  #photoLightboxNext { right: 12px; }
+  #photoLightboxPrev.disabled, #photoLightboxNext.disabled { opacity: 0.3; cursor: default; }
+  #photoLightboxCaption { position: absolute; left: 16px; bottom: 16px; color: #fff; font-size: 13px; background: rgba(0,0,0,0.6); padding: 4px 10px; border-radius: 999px; }
   #globalBtn { top: 12px; right: 58px; }
   #globalPanel { position: absolute; top: 56px; right: 12px; z-index: 1000; width: 280px; max-width: calc(100vw - 24px); max-height: calc(100% - 68px); overflow-y: auto; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: var(--shadow-md); }
   #globalPanel.hidden { display: none; }
@@ -176,13 +198,22 @@
   @media (max-width: 760px) {
     #main { flex-direction: column; }
     #mapWrap { flex: 1; min-height: 0; }
-    #panel { width: 100%; max-height: 70vh; border-left: 0; border-top: 1px solid var(--line); transition: max-height .3s ease, opacity .25s ease, padding .3s ease; position: relative; }
-    #panel.collapsed { width: 100%; max-height: 0; padding: 0; opacity: 0; overflow: hidden; border-top-width: 0; transition: max-height .8s ease, opacity .25s ease, padding .8s ease; }
-    #panelHeader { position: absolute; top: 12px; right: 12px; margin: 0; }
+    #panel { width: 100%; max-height: 70vh; border-left: 0; border-top: 1px solid var(--line); transition: max-height .3s ease, opacity .25s ease, padding .3s ease; position: relative; padding: 0 16px 16px; }
+    #panel.collapsed { width: 100%; max-height: 0; padding: 0; opacity: 0; overflow: hidden; border-top-width: 0; transition: max-height .4s ease, opacity .125s ease, padding .4s ease; }
+    /* Sticky header bar on mobile: back button, address title, Hide —
+       one row, title centered with the buttons, sticks while scrolling.
+       The hide animation is twice as quick here (.4s, not .8s). */
+    #panelHeader { position: sticky; top: 0; z-index: 20; margin: 0 -16px 4px; padding: 10px 12px; background: #fff; border-bottom: 1px solid var(--line); align-items: center; }
+    /* Shadow under the sticky bar once content scrolls beneath it —
+       the mirror of the sticky Save footer's shadow. */
+    #panel.hasScrolled #panelHeader { box-shadow: 0 12px 16px -12px rgba(0,0,0,0.3); }
+    #parcelPanel { padding-top: 8px; }
+    #panelHeaderTitle { display: block; flex: 1; min-width: 0; text-align: left; font-size: 17px; font-weight: 700; line-height: 1.3; letter-spacing: -0.01em; }
     #panelToggle { width: auto; padding: 6px 10px; font-size: 12px; }
-    #backBtn { font-size: 12px; padding: 6px 10px; }
+    #backBtn { flex: none; font-size: 12px; padding: 6px 10px; }
     #panelToggle svg { transform: rotate(90deg); }
-    #parcelPanel h2 { padding-right: 100px; }
+    /* The content h2 is hidden on mobile — the sticky bar carries the title. */
+    #parcelPanel h2 { display: none; }
     #stats { display: none; }
     header { padding: 10px 12px; }
     header h1 { font-size: 17px; }
@@ -265,6 +296,7 @@
   </div>
   <aside id="panel" class="collapsed hidden">
     <div id="panelHeader">
+      <div id="panelHeaderTitle"></div>
       <button class="btn secondary" id="panelToggle" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 9l3 3-3 3"/><path d="M10 4v16"/></svg>Hide</button>
     </div>
     <div id="parcelPanel">
@@ -282,6 +314,24 @@
     </div>
   </div>
   <div id="analyticsBody"></div>
+</div>
+<div id="photoDeleteDialog" class="modalOverlay" hidden>
+  <div class="modalCard" role="dialog" aria-modal="true" aria-labelledby="photoDeleteTitle">
+    <button type="button" class="modalClose" id="photoDeleteCloseBtn" aria-label="Close">&times;</button>
+    <h3 id="photoDeleteTitle">Delete photo</h3>
+    <p>Delete this photo? This action is not recoverable.</p>
+    <div class="modalActions">
+      <button type="button" class="btn secondary" id="photoDeleteCancelBtn">Keep</button>
+      <button type="button" class="btn danger-outline" id="photoDeleteConfirmBtn">Delete</button>
+    </div>
+  </div>
+</div>
+<div id="photoLightbox" hidden>
+  <button type="button" id="photoLightboxClose" aria-label="Close">&times;</button>
+  <img id="photoLightboxImg" alt="Sidewalk photo">
+  <button type="button" id="photoLightboxPrev" aria-label="Previous photo">&#8249;</button>
+  <button type="button" id="photoLightboxNext" aria-label="Next photo">&#8250;</button>
+  <div id="photoLightboxCaption"></div>
 </div>
 <div id="unsavedDialog" class="modalOverlay" hidden>
   <div class="modalCard" role="dialog" aria-modal="true" aria-labelledby="unsavedTitle">
@@ -321,8 +371,8 @@
 <!-- Bump ?v= here and APP_VERSION in app.js on every app.js change so
      browsers fetch the new file instead of a cached one. -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=131"></script>
-<script src="buildings.js?v=131"></script>
-<script src="app.js?v=131"></script>
+<script src="config.js?v=137"></script>
+<script src="buildings.js?v=137"></script>
+<script src="app.js?v=137"></script>
 </body>
 </html>
