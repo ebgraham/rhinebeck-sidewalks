@@ -134,7 +134,7 @@
 
   // Bump this (and the ?v= on the script tags in index.html) on every
   // app.js change so browsers fetch the new file instead of a cached one.
-  var APP_VERSION = 137;
+  var APP_VERSION = 143;
   var versionEl = document.getElementById("appVersion");
   if (versionEl) versionEl.textContent = "v" + APP_VERSION;
 
@@ -1154,6 +1154,15 @@
     if (t) t.textContent = text || "";
   }
 
+  // Panel title for a parcel: its address, else the street name(s) of its
+  // sidewalk segments (or the one street a form is about), else the old
+  // "No address on file". Display only — the database is untouched.
+  function parcelDisplayTitle(props, streetText) {
+    if (props && props.address) return props.address;
+    if (streetText) return streetText;
+    return "No address on file";
+  }
+
   // Parcel panel: parcel details plus the list of its sidewalk segments.
   // Tapping a segment opens that segment's assessment form.
   function selectParcel(grid) {
@@ -1172,8 +1181,11 @@
     }
     if (!feature) return;
     var props = feature.properties;
-    setPanelHeaderTitle(props.address || "No address on file");
     var segs = segmentsByParcel[grid] || [];
+    var streetText = segs.map(function (s) { return s.properties.street_name; })
+      .filter(function (st, i, arr) { return st && arr.indexOf(st) === i; }).join(", ");
+    var panelTitle = parcelDisplayTitle(props, streetText);
+    setPanelHeaderTitle(panelTitle);
     var listHtml = segs.length ? segs.map(function (s) {
       var sa = segAssessments[s.properties.id];
       var status;
@@ -1184,7 +1196,7 @@
       } else {
         status = '<span class="segDot" style="background:#4b5563"></span>Not Assessed';
       }
-      return '<button type="button" class="segRow" data-segment="' + s.properties.id + '"><span>' + escapeHtml(s.properties.street_name) + "</span><span>" + status + "</span></button>";
+      return '<button type="button" class="segRow" data-segment="' + s.properties.id + '"><span>' + escapeHtml(s.properties.street_name) + "</span><span>" + photoBadge("segment", s.properties.id) + status + "</span></button>";
     }).join("") : '<p class="segEmpty">No sidewalk segments — this parcel does not front a street in the county roads data.</p>';
     // Curb Ramps: one row per ramp on the parcel, same styling as the
     // sidewalk rows (status dot + three-question summary). Only parcels
@@ -1193,10 +1205,10 @@
     var rampListHtml = ramps.map(function (r) {
       var ra = rampAssessments[r.properties.id];
       var status = rampRowStatus(ra);
-      return '<button type="button" class="segRow" data-ramp="' + r.properties.id + '"><span>' + escapeHtml(rampStreetLabel(r)) + "</span><span>" + status + "</span></button>";
+      return '<button type="button" class="segRow" data-ramp="' + r.properties.id + '"><span>' + escapeHtml(rampStreetLabel(r)) + "</span><span>" + photoBadge("ramp", r.properties.id) + status + "</span></button>";
     }).join("");
     panelEl.innerHTML =
-      "<h2>" + escapeHtml(props.address || "No address on file") + "</h2>" +
+      "<h2>" + escapeHtml(panelTitle) + "</h2>" +
       '<div class="meta">Parcel: ' + escapeHtml(props.printkey || grid) +
       "<br>Grid ID: " + escapeHtml(grid) +
       ((props.address_count > 1 && props.addresses)
@@ -1238,7 +1250,8 @@
       if (parcels[i].properties.parcelgrid === grid) { parcelProps = parcels[i].properties; break; }
     }
     var a = segAssessments[id] || {};
-    setPanelHeaderTitle((parcelProps && parcelProps.address) || "No address on file");
+    var panelTitle = parcelDisplayTitle(parcelProps, seg.properties.street_name);
+    setPanelHeaderTitle(panelTitle);
     // Back button goes in the header next to Hide
     var panelHeader = document.getElementById("panelHeader");
     var oldBack = document.getElementById("backBtn");
@@ -1254,7 +1267,7 @@
       guardUnsavedChanges(function () { selectParcel(grid); });
     });
     panelEl.innerHTML =
-      "<h2>" + escapeHtml((parcelProps && parcelProps.address) || "No address on file") + "</h2>" +
+      "<h2>" + escapeHtml(panelTitle) + "</h2>" +
       '<div class="meta">Sidewalk on ' + escapeHtml(seg.properties.street_name) +
       "<br>Parcel: " + escapeHtml((parcelProps && parcelProps.printkey) || grid) + "</div>" +
       '<label>Condition</label>' +
@@ -1277,7 +1290,7 @@
       (photosAvailable ?
         '<label>Photos</label>' +
         '<div id="photoGrid" class="photoGrid"></div>' +
-        '<input type="file" id="photoInput" accept="image/*" capture="environment" multiple hidden>' : "") +
+        '<input type="file" id="photoInput" accept="image/*" multiple hidden>' : "") +
       '<label for="notesInput" id="notesLabel">Notes</label>' +
       '<textarea id="notesInput" placeholder="sidewalk notes ..."></textarea>' +
       '<button class="btn danger-outline clearFlowBtn" id="clearBtnFlow" type="button">Clear Assessment</button>' +
@@ -1382,7 +1395,8 @@
       if (parcels[i].properties.parcelgrid === grid) { parcelProps = parcels[i].properties; break; }
     }
     var a = rampAssessments[id] || {};
-    setPanelHeaderTitle((parcelProps && parcelProps.address) || "No address on file");
+    var panelTitle = parcelDisplayTitle(parcelProps, rampStreetLabel(ramp));
+    setPanelHeaderTitle(panelTitle);
     // Back button goes in the header next to Hide
     var panelHeader = document.getElementById("panelHeader");
     var oldBack = document.getElementById("backBtn");
@@ -1398,7 +1412,7 @@
       guardUnsavedChanges(function () { selectParcel(grid); });
     });
     panelEl.innerHTML =
-      "<h2>" + escapeHtml((parcelProps && parcelProps.address) || "No address on file") + "</h2>" +
+      "<h2>" + escapeHtml(panelTitle) + "</h2>" +
       '<div class="meta">Curb ramp on ' + escapeHtml(rampStreetLabel(ramp)) +
       "<br>Parcel: " + escapeHtml((parcelProps && parcelProps.printkey) || grid) + "</div>" +
       '<label class="qLabel">' + escapeHtml(RAMP_QUESTION) + '</label>' +
@@ -1415,7 +1429,7 @@
       (rampPhotosAvailable ?
         '<label>Photos</label>' +
         '<div id="photoGrid" class="photoGrid"></div>' +
-        '<input type="file" id="photoInput" accept="image/*" capture="environment" multiple hidden>' : "") +
+        '<input type="file" id="photoInput" accept="image/*" multiple hidden>' : "") +
       '<label for="notesInput" id="notesLabel">Notes</label>' +
       '<textarea id="notesInput" placeholder="curb ramp notes ..."></textarea>' +
       '<button class="btn danger-outline clearFlowBtn" id="clearBtnFlow" type="button">Clear Assessment</button>' +
@@ -1659,6 +1673,11 @@
   function photoIdKey(kind) { return kind === "ramp" ? "ramp_id" : "segment_id"; }
   function photosFor(kind, id) { return kind === "ramp" ? (photosByRamp[id] || []) : (photosBySegment[id] || []); }
   function setPhotosFor(kind, id, list) { if (kind === "ramp") photosByRamp[id] = list; else photosBySegment[id] = list; }
+
+  // Gray-and-blue photo badge, shown just left of the status dot on list
+  // rows that have at least one photo attached.
+  var PHOTO_BADGE = '<svg class="photoBadge" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5" fill="#3b82f6" stroke="#3b82f6"/><path d="M21 15l-5-5L5 21"/></svg>';
+  function photoBadge(kind, id) { return photosFor(kind, id).length ? PHOTO_BADGE : ""; }
   function photosReady(kind) { return kind === "ramp" ? rampPhotosAvailable : photosAvailable; }
   // The form on screen: a ramp when one is selected, else the segment.
   function photoTarget() {
@@ -1702,6 +1721,33 @@
   // Paths are scoped by survey kind + id with a random uuid, so two
   // photos never collide. Long cache headers: repeat views come from
   // the CDN cache, not from egress.
+  // Photo upload failure logging: the save flow used to swallow the error
+  // and show only a generic message, so a failed upload left no trace of
+  // why. Errors are now tagged with the step they failed at, the reason is
+  // shown in the status line, and the last 20 failures are kept on this
+  // device (localStorage) and listed in the Data panel.
+  function photoStepError(step, err) {
+    var e = (err instanceof Error) ? err : new Error(String(err && err.message ? err.message : err));
+    e.photoStep = step;
+    return e;
+  }
+  function photoErrorText(err) {
+    if (!err) return "";
+    var msg = err.message || String(err);
+    if (err.statusCode && msg.indexOf(String(err.statusCode)) === -1) msg += " (HTTP " + err.statusCode + ")";
+    return (err.photoStep ? err.photoStep + ": " : "") + msg;
+  }
+  var PHOTO_FAILURE_LOG_KEY = "photoUploadFailures";
+  function photoFailures() {
+    try { return JSON.parse(localStorage.getItem(PHOTO_FAILURE_LOG_KEY) || "[]"); } catch (e) { return []; }
+  }
+  function logPhotoFailure(kind, id, err) {
+    var log = photoFailures();
+    log.unshift({ at: new Date().toISOString(), kind: kind, id: id, detail: photoErrorText(err) });
+    if (log.length > 20) log.length = 20;
+    try { localStorage.setItem(PHOTO_FAILURE_LOG_KEY, JSON.stringify(log)); } catch (e) {}
+  }
+
   function uploadPhoto(kind, id, p) {
     var uid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ("p" + Date.now() + Math.floor(Math.random() * 1e6));
     var prefix = (kind === "ramp" ? "ramp-" : "segment-") + id + "/";
@@ -1710,16 +1756,17 @@
     var fullDone = false;
     return authClient.storage.from(PHOTO_BUCKET).upload(fullPath, p.fullBlob, { contentType: "image/jpeg", cacheControl: "31536000", upsert: false })
       .then(function (res) {
-        if (res.error) throw res.error;
+        if (res.error) throw photoStepError("full photo upload", res.error);
         fullDone = true;
         return authClient.storage.from(PHOTO_BUCKET).upload(thumbPath, p.thumbBlob, { contentType: "image/jpeg", cacheControl: "31536000", upsert: false });
       })
       .then(function (res) {
-        if (res.error) throw res.error;
+        if (res.error) throw photoStepError("thumbnail upload", res.error);
         return { storage_path: fullPath, thumb_path: thumbPath, uploaded_at: new Date().toISOString() };
       })
       .catch(function (err) {
         if (fullDone) authClient.storage.from(PHOTO_BUCKET).remove([fullPath]);
+        if (!err.photoStep) err = photoStepError(fullDone ? "thumbnail upload" : "full photo upload", err);
         throw err;
       });
   }
@@ -1735,7 +1782,12 @@
       method: "POST",
       headers: apiHeaders(),
       body: JSON.stringify(body)
-    }).then(function (res) { if (!res.ok) throw new Error("HTTP " + res.status); });
+    }).then(function (res) {
+      if (res.ok) return;
+      return res.json().catch(function () { return {}; }).then(function (j) {
+        throw photoStepError("photo record save", new Error("HTTP " + res.status + (j && j.message ? " — " + j.message : "")));
+      });
+    });
   }
 
   // Delete saved photos: Storage objects first, then their rows.
@@ -1975,8 +2027,11 @@
       setStatus("Uploading photos…", "");
       syncPhotos("segment", segmentId).then(function () {
         saveAssessmentRecord(segmentId, condition, surface, issues, priorityFix, notes);
-      }).catch(function () {
-        setStatus("Photo upload failed — check your connection and try Save again. Nothing was saved.", "err");
+      }).catch(function (err) {
+        var detail = photoErrorText(err);
+        console.error("Photo upload failed:", err);
+        logPhotoFailure("segment", segmentId, err);
+        setStatus("Photo upload failed" + (detail ? " — " + detail.slice(0, 120) : "") + ". Nothing was saved.", "err");
       });
       return;
     }
@@ -2091,8 +2146,11 @@
       setStatus("Uploading photos…", "");
       syncPhotos("ramp", rampId).then(function () {
         saveRampAssessmentRecord(rampId, pass, priorityFix, notes);
-      }).catch(function () {
-        setStatus("Photo upload failed — check your connection and try Save again. Nothing was saved.", "err");
+      }).catch(function (err) {
+        var detail = photoErrorText(err);
+        console.error("Photo upload failed:", err);
+        logPhotoFailure("ramp", rampId, err);
+        setStatus("Photo upload failed" + (detail ? " — " + detail.slice(0, 120) : "") + ". Nothing was saved.", "err");
       });
       return;
     }
@@ -2560,6 +2618,42 @@
     else if (ev.key === "Escape") closeLightbox();
   });
 
+  // Parcels that have at least one photo on a sidewalk segment or curb
+  // ramp, grouped per parcel: {parcel, address, street, count}, sorted
+  // by address. The address falls back to the street name, like the
+  // panel titles do.
+  function parcelsWithPhotos(kind) {
+    var byParcel = {};
+    var map = (kind === "ramp") ? photosByRamp : photosBySegment;
+    Object.keys(map).forEach(function (id) {
+      var list = map[id] || [];
+      if (!list.length) return;
+      var unit = (kind === "ramp") ? rampById[id] : segmentById[id];
+      if (!unit) return;
+      var grid = unit.properties.parcelgrid;
+      var entry = byParcel[grid];
+      if (!entry) {
+        var props = null;
+        for (var i = 0; i < parcels.length; i++) {
+          if (parcels[i].properties.parcelgrid === grid) { props = parcels[i].properties; break; }
+        }
+        entry = byParcel[grid] = { props: props, streets: [], count: 0 };
+      }
+      var street = (kind === "ramp") ? rampStreetLabel(unit) : unit.properties.street_name;
+      if (street && entry.streets.indexOf(street) === -1) entry.streets.push(street);
+      entry.count += list.length;
+    });
+    return Object.keys(byParcel).map(function (grid) {
+      var e = byParcel[grid];
+      return { parcel: grid, address: parcelDisplayTitle(e.props, e.streets.join(", ")), street: e.streets.join(", "), count: e.count };
+    }).sort(function (a, b) { return a.address.localeCompare(b.address); });
+  }
+
+  // Which side of the Parcels with Photos section is showing. Null until
+  // first render, when it opens on the side with more photographed
+  // parcels (sidewalks on a tie).
+  var photoSectionKind = null;
+
   function renderAnalytics() {
     var body = document.getElementById("analyticsBody");
     var total = segments.length;
@@ -2691,8 +2785,8 @@
     });
     html += '<div class="chartSection"><h3>Curb Ramps (' + rampsAssessed + ' of ' + curbRamps.length + ' assessed)</h3>';
     if (rampsAssessed) {
-      html += barRow("Yes", rampsYes, rampsAssessed, "#2ca25f");
-      html += barRow("No", rampsNo, rampsAssessed, "#d73027");
+      html += barRow("OK", rampsYes, rampsAssessed, "#2ca25f");
+      html += barRow("Deficient", rampsNo, rampsAssessed, "#d73027");
     } else {
       html += '<p style="color:var(--ink-soft);font-size:13px;">No curb ramp assessments yet.</p>';
     }
@@ -2717,6 +2811,41 @@
     }
     html += '</div>';
 
+    // Photo upload failures recorded on this device, newest first.
+    var failures = photoFailures();
+    html += '<div class="chartSection"><h3>Photo Upload Failures (' + failures.length + ')</h3>';
+    if (failures.length) {
+      html += '<table style="width:100%;font-size:13px;border-collapse:collapse;">';
+      html += '<tr style="text-align:left;border-bottom:1px solid var(--line);"><th style="padding:8px;">When</th><th style="padding:8px;">Photo for</th><th style="padding:8px;">Why it failed</th></tr>';
+      failures.forEach(function (f) {
+        html += '<tr style="border-bottom:1px solid var(--line);vertical-align:top;"><td style="padding:8px;white-space:nowrap;">' + escapeHtml(formatUploadedAt(f.at)) + '</td><td style="padding:8px;white-space:nowrap;">' + escapeHtml((f.kind === "ramp" ? "Ramp " : "Segment ") + f.id) + '</td><td style="padding:8px;">' + escapeHtml(f.detail || "Unknown error") + '</td></tr>';
+      });
+      html += '</table>';
+    } else {
+      html += '<p style="color:var(--ink-soft);font-size:13px;">No photo upload failures recorded on this device.</p>';
+    }
+    html += '</div>';
+
+    // Parcels with photos, toggleable between sidewalks and curb ramps.
+    var segPhotoParcels = parcelsWithPhotos("segment");
+    var rampPhotoParcels = parcelsWithPhotos("ramp");
+    if (!photoSectionKind) photoSectionKind = (rampPhotoParcels.length > segPhotoParcels.length) ? "ramp" : "sidewalk";
+    var photoParcels = (photoSectionKind === "ramp") ? rampPhotoParcels : segPhotoParcels;
+    html += '<div class="chartSection"><h3>Parcels with Photos</h3>';
+    html += '<div style="margin-bottom:12px;"><button type="button" class="photoKindBtn' + (photoSectionKind === "sidewalk" ? " active" : "") + '" data-kind="sidewalk">Sidewalks (' + segPhotoParcels.length + ')</button><button type="button" class="photoKindBtn' + (photoSectionKind === "ramp" ? " active" : "") + '" data-kind="ramp">Curb Ramps (' + rampPhotoParcels.length + ')</button></div>';
+    if (photoParcels.length) {
+      html += '<div style="overflow-x:auto;-webkit-overflow-scrolling:touch;">';
+      html += '<table style="width:100%;min-width:520px;font-size:13px;border-collapse:collapse;table-layout:fixed;">';
+      html += '<tr style="text-align:left;border-bottom:1px solid var(--line);"><th style="padding:8px;width:52px;"></th><th style="padding:8px;">Address</th><th style="padding:8px;">Parcel</th><th style="padding:8px;">Street</th><th style="padding:8px;">Photos</th></tr>';
+      photoParcels.forEach(function (r) {
+        html += '<tr style="border-bottom:1px solid var(--line);"><td style="padding:8px 4px;"><button type="button" class="gotoBtn" data-grid="' + escapeHtml(r.parcel) + '" style="padding:6px 14px;font-size:12px;font-weight:600;border:1px solid var(--line);border-radius:999px;background:#fff;cursor:pointer;white-space:nowrap;">Go</button></td><td style="padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + escapeHtml(r.address) + '">' + escapeHtml(r.address) + '</td><td style="padding:8px;font-family:monospace;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + escapeHtml(r.parcel) + '">' + escapeHtml(r.parcel) + '</td><td style="padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + escapeHtml(r.street) + '">' + escapeHtml(r.street) + '</td><td style="padding:8px;">' + r.count + '</td></tr>';
+      });
+      html += '</table></div>';
+    } else {
+      html += '<p style="color:var(--ink-soft);font-size:13px;">No parcels with ' + (photoSectionKind === "ramp" ? "curb ramp" : "sidewalk") + ' photos yet.</p>';
+    }
+    html += '</div>';
+
     body.innerHTML = html;
 
     // Wire up the Go buttons: close analytics, select the parcel (zooms to it).
@@ -2731,6 +2860,13 @@
           var grid = btn.getAttribute("data-grid");
           if (grid) guardUnsavedChanges(function () { selectParcel(grid); });
         }
+      });
+    });
+    // Wire up the Parcels with Photos toggle: switch sides and re-render.
+    body.querySelectorAll(".photoKindBtn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        photoSectionKind = btn.getAttribute("data-kind");
+        renderAnalytics();
       });
     });
   }
