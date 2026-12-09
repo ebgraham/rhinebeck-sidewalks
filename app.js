@@ -134,7 +134,7 @@
 
   // Bump this (and the ?v= on the script tags in index.html) on every
   // app.js change so browsers fetch the new file instead of a cached one.
-  var APP_VERSION = 143;
+  var APP_VERSION = 145;
   var versionEl = document.getElementById("appVersion");
   if (versionEl) versionEl.textContent = "v" + APP_VERSION;
 
@@ -665,6 +665,30 @@
     });
   });
 
+  // A photo delete changes the unit even though the assessment answers
+  // did not, so the assessment's assessed_at moves to now — that is what
+  // the "Last Updated" line shows. Best-effort: if the PATCH fails, the
+  // local record still carries the new time and the next save
+  // reconciles it. With no assessment row there is nothing to touch;
+  // the line then falls back to the newest remaining photo.
+  function touchAssessmentForPhotoDelete(kind, id) {
+    var map = (kind === "ramp") ? rampAssessments : segAssessments;
+    var a = map[id];
+    if (!a) return;
+    var now = new Date().toISOString();
+    a.assessed_at = now;
+    if (kind === "ramp") saveLocalRampAssessments(); else saveLocalAssessments();
+    var saving = (kind === "ramp") ? rampSaving : supabaseSaving;
+    if (!saving) return;
+    var table = (kind === "ramp") ? "curb_ramp_assessments" : "segment_assessments";
+    var key = (kind === "ramp") ? "ramp_id" : "segment_id";
+    fetch(BASE + "/rest/v1/" + table + "?" + key + "=eq." + encodeURIComponent(id), {
+      method: "PATCH",
+      headers: apiHeaders(),
+      body: JSON.stringify({ assessed_at: now })
+    }).catch(function () {});
+  }
+
   // Delete-photo confirmation dialog buttons. Deletion runs through the
   // edit session (password popup if not logged in) and executes right
   // away — it does not wait for the form's Save button.
@@ -677,6 +701,8 @@
         if (ok) {
           setPhotosFor(d.kind, d.id, photosFor(d.kind, d.id).filter(function (r) { return r.storage_path !== d.record.storage_path; }));
           renderPhotoGrid();
+          touchAssessmentForPhotoDelete(d.kind, d.id);
+          renderLastUpdated(d.kind, d.id);
           setStatus("Photo deleted.", "ok");
         } else {
           setStatus("Could not delete the photo — check your connection and try again.", "err");
@@ -1293,6 +1319,7 @@
         '<input type="file" id="photoInput" accept="image/*" multiple hidden>' : "") +
       '<label for="notesInput" id="notesLabel">Notes</label>' +
       '<textarea id="notesInput" placeholder="sidewalk notes ..."></textarea>' +
+      '<div id="lastUpdated" class="lastUpdated"></div>' +
       '<button class="btn danger-outline clearFlowBtn" id="clearBtnFlow" type="button">Clear Assessment</button>' +
       '<div class="formActions">' +
       '<button class="btn" id="saveBtn" type="button">Save</button> ' +
@@ -1318,6 +1345,7 @@
       var photoInput = document.getElementById("photoInput");
       if (photoInput) photoInput.addEventListener("change", onPhotoPicked);
     }
+    renderLastUpdated("segment", id);
     updateScrollFade();
     document.querySelectorAll(".condBox").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -1350,6 +1378,15 @@
       });
     }
     saveBtn.addEventListener("click", function () {
+      // Nothing changed since the form opened (same answers, no new
+      // photos): there is nothing to write, so don't bump Last Updated —
+      // just go back to the parcel list like a successful save.
+      if (!hasUnsavedChanges()) {
+        var seg0 = segmentById[id];
+        if (pendingDismissAction) { var act0 = pendingDismissAction; pendingDismissAction = null; act0(); }
+        else if (seg0) selectParcel(seg0.properties.parcelgrid);
+        return;
+      }
       requireEditSession("save this assessment", function () {
         var surface = selectedValues("surface");
         var issues = selectedValues("issue");
@@ -1432,6 +1469,7 @@
         '<input type="file" id="photoInput" accept="image/*" multiple hidden>' : "") +
       '<label for="notesInput" id="notesLabel">Notes</label>' +
       '<textarea id="notesInput" placeholder="curb ramp notes ..."></textarea>' +
+      '<div id="lastUpdated" class="lastUpdated"></div>' +
       '<button class="btn danger-outline clearFlowBtn" id="clearBtnFlow" type="button">Clear Assessment</button>' +
       '<div class="formActions">' +
       '<button class="btn" id="saveBtn" type="button">Save</button> ' +
@@ -1453,6 +1491,7 @@
       var photoInput = document.getElementById("photoInput");
       if (photoInput) photoInput.addEventListener("change", onPhotoPicked);
     }
+    renderLastUpdated("ramp", id);
     updateScrollFade();
     document.querySelectorAll(".ynBtn").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -1472,6 +1511,15 @@
       });
     }
     saveBtn.addEventListener("click", function () {
+      // Nothing changed since the form opened (same answer, no new
+      // photos): there is nothing to write, so don't bump Last Updated —
+      // just go back to the parcel list like a successful save.
+      if (!hasUnsavedChanges()) {
+        var ramp0 = rampById[id];
+        if (pendingDismissAction) { var act0 = pendingDismissAction; pendingDismissAction = null; act0(); }
+        else if (ramp0) selectParcel(ramp0.properties.parcelgrid);
+        return;
+      }
       requireEditSession("save this assessment", function () {
         var priorityFix = document.getElementById("priorityBox").classList.contains("checked");
         var notes = document.getElementById("notesInput").value.trim();
@@ -1574,6 +1622,8 @@
     pendingPhotos.forEach(function (p) { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
     pendingPhotos = [];
     renderPhotoGrid();
+    var t = photoTarget();
+    renderLastUpdated(t.kind, t.id);
   }
 
   // Same reset for the ramp form (Yes/No buttons, no Surface boxes
@@ -1591,6 +1641,8 @@
     pendingPhotos.forEach(function (p) { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
     pendingPhotos = [];
     renderPhotoGrid();
+    var t = photoTarget();
+    renderLastUpdated(t.kind, t.id);
   }
 
   // Read the current form values as a comparable object. The ramp form
@@ -1914,8 +1966,8 @@
     pendingPhotoDelete = null;
   }
 
-  // "Uploaded: 12/03/2026 10:24 AM" — local time, no seconds.
-  function formatUploadedAt(iso) {
+  // "12/03/2026 10:24 AM" — local time, no seconds.
+  function formatDateTime(iso) {
     var d = new Date(iso);
     if (isNaN(d.getTime())) return "";
     var mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -1925,7 +1977,32 @@
     var ampm = h >= 12 ? "PM" : "AM";
     var h12 = h % 12 || 12;
     var min = String(d.getMinutes()).padStart(2, "0");
-    return "Uploaded: " + mm + "/" + dd + "/" + yyyy + " " + h12 + ":" + min + " " + ampm;
+    return mm + "/" + dd + "/" + yyyy + " " + h12 + ":" + min + " " + ampm;
+  }
+
+  // "Uploaded: 12/03/2026 10:24 AM" — local time, no seconds.
+  function formatUploadedAt(iso) {
+    var t = formatDateTime(iso);
+    return t ? "Uploaded: " + t : "";
+  }
+
+  // Latest change to this unit: the assessment's assessed_at, or the
+  // newest photo upload, whichever is later. Null when the unit has
+  // neither an assessment nor a photo.
+  function unitLastUpdated(kind, id) {
+    var a = (kind === "ramp") ? rampAssessments[id] : segAssessments[id];
+    var t = a && a.assessed_at ? a.assessed_at : null;
+    photosFor(kind, id).forEach(function (r) {
+      if (r.uploaded_at && (!t || r.uploaded_at > t)) t = r.uploaded_at;
+    });
+    return t;
+  }
+  // Fill (or hide) the "Last Updated" line under the Notes field.
+  function renderLastUpdated(kind, id) {
+    var el = document.getElementById("lastUpdated");
+    if (!el) return;
+    var t = unitLastUpdated(kind, id);
+    el.textContent = t ? "Last Updated: " + formatDateTime(t) : "";
   }
 
   // The photos in the open form, in row order: saved first (full-size
@@ -2060,6 +2137,7 @@
       }).then(function (res) {
         if (!res.ok) throw new Error("HTTP " + res.status);
         segAssessments[segmentId] = Object.assign({}, record, { source: "supabase" });
+        renderLastUpdated("segment", segmentId);
         renderLayer();
         // Back to the parcel page: the segment list shows the updated
         // condition for this sidewalk, which confirms the save.
@@ -2074,6 +2152,7 @@
         saveLocalAssessments();
         renderLayer();
         captureFormBaseline(record);
+        renderLastUpdated("segment", segmentId);
         if (pendingDismissAction) {
           var act2 = pendingDismissAction;
           pendingDismissAction = null;
@@ -2087,6 +2166,7 @@
       saveLocalAssessments();
       renderLayer();
       captureFormBaseline(record);
+      renderLastUpdated("segment", segmentId);
       if (pendingDismissAction) {
         var act3 = pendingDismissAction;
         pendingDismissAction = null;
@@ -2177,6 +2257,7 @@
       }).then(function (res) {
         if (!res.ok) throw new Error("HTTP " + res.status);
         rampAssessments[rampId] = Object.assign({}, record, { source: "supabase" });
+        renderLastUpdated("ramp", rampId);
         renderLayer();
         // Back to the parcel page: the Curb Ramps section shows the
         // updated answer for this ramp, which confirms the save.
@@ -2191,6 +2272,7 @@
         saveLocalRampAssessments();
         renderLayer();
         captureRampBaseline(record);
+        renderLastUpdated("ramp", rampId);
         if (pendingDismissAction) {
           var act2 = pendingDismissAction;
           pendingDismissAction = null;
@@ -2204,6 +2286,7 @@
       saveLocalRampAssessments();
       renderLayer();
       captureRampBaseline(record);
+      renderLastUpdated("ramp", rampId);
       if (pendingDismissAction) {
         var act3 = pendingDismissAction;
         pendingDismissAction = null;
@@ -2336,6 +2419,15 @@
     alert("No parcel matches that ID or address.");
   });
 
+  function downloadCsv(filename, lines) {
+    var blob = new Blob([lines.join("\n")], { type: "text/csv" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
   document.getElementById("exportBtn").addEventListener("click", function () {
     var lines = ["segment_id,parcelgrid,printkey,address,street_name,condition,surface,issues,priority_fix,notes,assessed_at,source"];
     var byGrid = {};
@@ -2347,12 +2439,19 @@
       var csv = [id, grid, byGrid[grid] ? byGrid[grid].printkey || "" : "", byGrid[grid] ? byGrid[grid].address || "" : "", seg ? seg.properties.street_name || "" : "", a.condition != null ? String(a.condition) : "", (a.surface || []).join("; "), (a.issues || []).join("; "), a.priority_fix ? "true" : "false", (a.notes || "").replace(/"/g, '""'), a.assessed_at || "", a.source || ""];
       lines.push(csv.map(function (v) { return '"' + v + '"'; }).join(","));
     });
-    var blob = new Blob([lines.join("\n")], { type: "text/csv" });
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "rhinebeck-sidewalk-assessments.csv";
-    a.click();
-    URL.revokeObjectURL(a.href);
+    downloadCsv("rhinebeck-sidewalk-assessments.csv", lines);
+    // Curb ramps are a separate survey with a different schema, so they
+    // export as their own file instead of being forced into the
+    // sidewalk columns.
+    var rampLines = ["ramp_id,parcelgrid,printkey,address,street_label,pass,priority_fix,notes,assessed_at,source"];
+    Object.keys(rampAssessments).forEach(function (id) {
+      var a = rampAssessments[id];
+      var ramp = rampById[id];
+      var grid = ramp ? ramp.properties.parcelgrid : "";
+      var csv = [id, grid, byGrid[grid] ? byGrid[grid].printkey || "" : "", byGrid[grid] ? byGrid[grid].address || "" : "", ramp ? rampStreetLabel(ramp) : "", a.pass != null ? String(a.pass) : "", a.priority_fix ? "true" : "false", (a.notes || "").replace(/"/g, '""'), a.assessed_at || "", a.source || ""];
+      rampLines.push(csv.map(function (v) { return '"' + v + '"'; }).join(","));
+    });
+    downloadCsv("rhinebeck-curb-ramp-assessments.csv", rampLines);
   });
 
   // Sidewalk filter checkboxes

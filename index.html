@@ -185,6 +185,10 @@
   .segDot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 8px; vertical-align: baseline; flex: none; }
   /* Photo badge: shown just left of the status dot on rows that have photos. */
   .photoBadge { display: inline-block; width: 16px; height: 16px; margin-right: 8px; vertical-align: -2px; flex: none; }
+  /* Last Updated line under the Notes field: small gray, right-aligned,
+     with a gap above it. Hidden when the unit has never been updated. */
+  .lastUpdated { margin-top: 10px; text-align: right; font-size: 12px; color: #6b7280; }
+  .lastUpdated:empty { display: none; }
   /* Parcels with Photos toggle in the Data panel. */
   .photoKindBtn { padding: 6px 14px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); border-radius: 999px; background: #fff; cursor: pointer; margin-right: 6px; }
   .photoKindBtn.active { background: var(--ink); color: #fff; border-color: var(--ink); }
@@ -378,8 +382,8 @@
 <!-- Bump ?v= here and APP_VERSION in app.js on every app.js change so
      browsers fetch the new file instead of a cached one. -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=143"></script>
-<script src="buildings.js?v=143"></script>
-<script src="app.js?v=143"></script>
+<script src="config.js?v=145"></script>
+<script src="buildings.js?v=145"></script>
+<script src="app.js?v=145"></script>
 </body>
 </html>
