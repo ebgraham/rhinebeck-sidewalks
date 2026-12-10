@@ -209,7 +209,7 @@
   @media (max-width: 760px) {
     #main { flex-direction: column; }
     #mapWrap { flex: 1; min-height: 0; }
-    #panel { width: 100%; max-height: 50vh; border-left: 0; border-top: 1px solid var(--line); transition: max-height .3s ease, opacity .25s ease, padding .3s ease; position: relative; padding: 0 16px 16px; }
+    #panel { width: 100%; max-height: 49vh; max-height: 55dvh; border-left: 0; border-top: 1px solid var(--line); transition: max-height .3s ease, opacity .25s ease, padding .3s ease; position: relative; padding: 0 16px 16px; }
     #panel.collapsed { width: 100%; max-height: 0; padding: 0; opacity: 0; overflow: hidden; border-top-width: 0; transition: max-height .4s ease, opacity .125s ease, padding .4s ease; }
     /* Sticky header bar on mobile: back button, address title, Hide —
        one row, title centered with the buttons, sticks while scrolling.
@@ -382,8 +382,8 @@
 <!-- Bump ?v= here and APP_VERSION in app.js on every app.js change so
      browsers fetch the new file instead of a cached one. -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=146"></script>
-<script src="buildings.js?v=146"></script>
-<script src="app.js?v=146"></script>
+<script src="config.js?v=147"></script>
+<script src="buildings.js?v=147"></script>
+<script src="app.js?v=147"></script>
 </body>
 </html>
